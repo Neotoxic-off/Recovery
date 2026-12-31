@@ -1,4 +1,4 @@
-//! MPEG transport streams (TS, MTS) and ASF (WMV).
+//! MPEG streams (TS, MTS, MPG, VOB) and ASF (WMV).
 
 use std::io;
 
@@ -53,6 +53,14 @@ pub fn measure_transport(window: &mut Window) -> io::Result<Option<Measured>> {
         complete: true,
         is_open_ended: false,
     }))
+}
+
+/// A pack of an MPEG-1 or MPEG-2 program stream, or MPEG video without a container.
+pub fn is_program(head: &[u8]) -> bool {
+    match head {
+        [0, 0, 1, 0xBA, clock, ..] => clock & 0xF1 == 0x21 || clock & 0xC4 == 0x44,
+        _ => head.starts_with(&[0, 0, 1, 0xB3]),
+    }
 }
 
 pub fn is_asf(head: &[u8]) -> bool {

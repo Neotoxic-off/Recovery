@@ -31,7 +31,10 @@ struct Entry {
     is_contiguous: bool,
     first_cluster: u32,
     length: u64,
+    /// In the time zone of `utc_offset`.
     modified: Option<i64>,
+    /// In milliseconds; `None` when the device did not know it.
+    utc_offset: Option<i64>,
 }
 
 struct Directory {
@@ -55,6 +58,7 @@ pub fn read(input: &dyn ReadAt, progress: Progress) -> io::Result<Option<Volume>
         first_cluster: root,
         length: MAX_DIRECTORY_LENGTH,
         modified: None,
+        utc_offset: None,
     };
     let root_bytes = read_extents(input, &root.extents(&heap, false))?;
     let Some(allocation) = read_allocation(input, &heap, &root_bytes)? else {
@@ -91,7 +95,8 @@ pub fn read(input: &dyn ReadAt, progress: Progress) -> io::Result<Option<Volume>
                     folder: directory.path.clone(),
                     format,
                     size: entry.length,
-                    modified: entry.modified,
+                    modified: entry.modified.map(|time| time - entry.utc_offset.unwrap_or(0)),
+                    modified_is_local: entry.utc_offset.is_none(),
                     content: Content::Extents(extents),
                 });
             }
@@ -196,17 +201,15 @@ fn parse_entry(file: &[u8], secondary: &[[u8; ENTRY_LENGTH]]) -> Option<Entry> {
         is_contiguous: stream[1] & NO_CHAIN != 0,
         first_cluster: u32_le(stream, 20)?,
         length: u64_le(stream, 24)?,
-        modified: dos_time_ms(u16_le(file, 14)?, u16_le(file, 12)?)
-            .map(|time| time - utc_offset_ms(file[23])),
+        modified: dos_time_ms(u16_le(file, 14)?, u16_le(file, 12)?),
+        utc_offset: utc_offset_ms(file[23]),
     })
 }
 
 /// The top bit marks a valid offset, stored as a 7-bit signed count of quarter hours.
-fn utc_offset_ms(encoded: u8) -> i64 {
-    if encoded & 0x80 == 0 {
-        return 0;
-    }
-    i64::from((encoded << 1).cast_signed() >> 1) * 15 * 60 * 1000
+fn utc_offset_ms(encoded: u8) -> Option<i64> {
+    let quarters = i64::from((encoded << 1).cast_signed() >> 1);
+    (encoded & 0x80 != 0).then_some(quarters * 15 * 60 * 1000)
 }
 
 impl Entry {
@@ -232,9 +235,9 @@ mod tests {
 
     #[test]
     fn utc_offset_decodes_both_signs() {
-        assert_eq!(utc_offset_ms(0), 0);
-        assert_eq!(utc_offset_ms(0x80 | 4), 3_600_000);
-        assert_eq!(utc_offset_ms(0x80 | 0x7C), -3_600_000);
+        assert_eq!(utc_offset_ms(4), None);
+        assert_eq!(utc_offset_ms(0x80 | 4), Some(3_600_000));
+        assert_eq!(utc_offset_ms(0x80 | 0x7C), Some(-3_600_000));
     }
 
     #[test]

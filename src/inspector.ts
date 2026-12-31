@@ -6,7 +6,7 @@ import {
   explainCondition,
   formatPlace,
   ORIGIN_NAMES,
-  formatDate,
+  formatModified,
   formatNumber,
   formatSize,
 } from "./text";
@@ -101,7 +101,7 @@ function describe(file: FoundFile): Fact[] {
     ["Size", `${formatSize(file.size)} (${formatNumber(file.size)} bytes)`],
     ["Condition", describeCondition(file)],
     ["Reason", explainCondition(file)],
-    ["Modified", file.modified === null ? "Unknown" : formatDate(file.modified)],
+    ["Modified", file.modified === null ? "Unknown" : formatModified(file)],
     ["Taken", file.metadata.taken ?? "Unknown"],
     ["Camera", file.metadata.camera ?? "Unknown"],
     ["Place", formatPlace(file.metadata.place)],

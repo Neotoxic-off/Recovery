@@ -53,7 +53,7 @@ export function buildReport({ source, date, files }: Recovery): string {
     file.path,
     file.sha256,
     file.size,
-    file.modified === null ? "" : new Date(file.modified).toISOString(),
+    modifiedOf(file),
     CONDITION_NAMES[file.condition],
     file.folder,
     ORIGIN_NAMES[file.origin],
@@ -71,4 +71,11 @@ export function buildReport({ source, date, files }: Recovery): string {
   const lines = [COLUMNS, ...rows].map((row) => row.map(cell).join(","));
   // The leading mark tells Excel that the text is UTF-8.
   return `\uFEFF${lines.join("\r\n")}\r\n`;
+}
+
+/** ISO 8601, without the final Z when the time zone is unknown. */
+function modifiedOf({ modified, modifiedIsLocal }: RecoveredFile): string {
+  if (modified === null) return "";
+  const text = new Date(modified).toISOString();
+  return modifiedIsLocal ? text.slice(0, -1) : text;
 }

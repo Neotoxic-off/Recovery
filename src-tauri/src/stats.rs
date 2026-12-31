@@ -60,6 +60,7 @@ mod tests {
             kind: Kind::Image,
             size: 10,
             modified: None,
+            modified_is_local: false,
             metadata: Metadata::default(),
             condition,
             flaw: None,

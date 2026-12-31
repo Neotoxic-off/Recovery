@@ -10,8 +10,8 @@ use std::time::UNIX_EPOCH;
 
 use recovery_core::{
     Cancellable, Condition, Content, ContentReader, CopyKind, Depth, Extent, FoundFile, Origin,
-    ReadAt, ScanEvent, ScanSummary, Source, Verdict, compare, create_image, diagnose, digest,
-    recover, repair_video, resume, save_report, scan, verify,
+    ReadAt, ScanEvent, Source, Verdict, compare, create_image, diagnose, digest, recover,
+    repair_video, resume, save_report, scan, verify,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -755,9 +755,6 @@ fn cyclic_chains_of_any_declared_length_end_with_the_volume() -> TestResult {
 
 #[test]
 fn encrypted_media_is_counted() -> TestResult {
-    let source = Source::open_image(&fixture("ntfs.img"))?;
-    assert_eq!(scan(&source, Depth::Quick, &mut |_| {})?, ScanSummary { skipped: 0 });
-
     let image = fs::read(fixture("ntfs.img"))?;
     let name: Vec<u8> = "clip.mp4".encode_utf16().flat_map(u16::to_le_bytes).collect();
     let name = image.windows(name.len()).position(|part| part == name).ok_or("no clip.mp4")?;
@@ -765,12 +762,18 @@ fn encrypted_media_is_counted() -> TestResult {
         name + image[name..].windows(4).position(|kind| kind == [0x80, 0, 0, 0]).ok_or("?")?;
     let (_file, source) = patched("ntfs.img", &[(data + 13, &[0x40])])?;
     let mut names = Vec::new();
-    let summary = scan(&source, Depth::Quick, &mut |event| {
-        if let ScanEvent::Found(file) = event {
-            names.push(file.name);
+    let mut skipped = Vec::new();
+    scan(&source, Depth::Quick, &mut |event| match event {
+        ScanEvent::Found(file) => names.push(file.name),
+        ScanEvent::Skipped(count) => skipped.push(count),
+        _ => {}
+    })?;
+    resume(&source, source.size(), &[], &mut |event| {
+        if let ScanEvent::Skipped(count) = event {
+            skipped.push(count);
         }
     })?;
-    assert_eq!(summary, ScanSummary { skipped: 1 });
+    assert_eq!(skipped, [1, 1]);
     assert_eq!(names, ["plage au coucher du soleil.jpg"]);
     Ok(())
 }

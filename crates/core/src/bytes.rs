@@ -27,8 +27,7 @@ pub fn utf16_le(buffer: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// Milliseconds since 1970 for a FAT/exFAT date and time.
-/// shortcut: read as UTC, so FAT32 dates are off by the time zone; convert when exact times matter.
+/// Milliseconds since 1970 for a FAT/exFAT date and time, as if written in UTC.
 pub fn dos_time_ms(date: u16, time: u16) -> Option<i64> {
     let (day, month, year) =
         (i64::from(date & 0x1F), i64::from(date >> 5 & 0x0F), i64::from(date >> 9) + 1980);

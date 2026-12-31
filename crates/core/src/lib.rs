@@ -10,6 +10,7 @@ mod exfat;
 mod fat32;
 mod formats;
 mod image;
+mod lznt1;
 mod ntfs;
 mod numbering;
 mod recover;
@@ -27,6 +28,6 @@ pub use recover::{
     repair_video, save_report, verify,
 };
 pub use scan::{
-    Condition, Depth, Flaw, FoundFile, Origin, ScanEvent, ScanSummary, Stage, compare, resume, scan,
+    Condition, Depth, Flaw, FoundFile, Origin, ScanEvent, Stage, compare, resume, scan,
 };
 pub use source::{Cancellable, ReadAt, Source};

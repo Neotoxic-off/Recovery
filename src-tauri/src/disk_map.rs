@@ -120,6 +120,7 @@ mod tests {
             kind,
             size: 0,
             modified: None,
+            modified_is_local: false,
             metadata: Metadata::default(),
             condition,
             flaw: None,

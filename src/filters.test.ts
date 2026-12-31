@@ -9,6 +9,7 @@ const file = (id: number, changes: Partial<FoundFile>): FoundFile => ({
   kind: "image",
   size: 1000,
   modified: null,
+  modifiedIsLocal: false,
   condition: "good",
   flaw: null,
   verdict: null,

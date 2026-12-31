@@ -55,6 +55,10 @@ pub enum Family {
     Matroska,
     TransportStream,
     Asf,
+    Raf,
+    Psd,
+    Flv,
+    ProgramStream,
 }
 
 /// The real extent of a file, read from its own structure.
@@ -99,8 +103,8 @@ static FORMATS: &[Format] = &[
     image("orf", UNKNOWN_MIME, Some(Family::Tiff)),
     image("pef", UNKNOWN_MIME, Some(Family::Tiff)),
     image("rw2", UNKNOWN_MIME, Some(Family::Tiff)),
-    image("raf", UNKNOWN_MIME, None),
-    image("psd", UNKNOWN_MIME, None),
+    image("raf", UNKNOWN_MIME, Some(Family::Raf)),
+    image("psd", UNKNOWN_MIME, Some(Family::Psd)),
     video("mp4", "video/mp4", Some(Family::Bmff)),
     video("m4v", "video/mp4", Some(Family::Bmff)),
     video("mov", "video/mp4", Some(Family::Bmff)),
@@ -115,10 +119,10 @@ static FORMATS: &[Format] = &[
     video("mts", "video/mp2t", Some(Family::TransportStream)),
     video("m2ts", "video/mp2t", Some(Family::TransportStream)),
     video("ts", "video/mp2t", Some(Family::TransportStream)),
-    video("mpg", "video/mpeg", None),
-    video("mpeg", "video/mpeg", None),
-    video("vob", "video/mpeg", None),
-    video("flv", "video/x-flv", None),
+    video("mpg", "video/mpeg", Some(Family::ProgramStream)),
+    video("mpeg", "video/mpeg", Some(Family::ProgramStream)),
+    video("vob", "video/mpeg", Some(Family::ProgramStream)),
+    video("flv", "video/x-flv", Some(Family::Flv)),
 ];
 
 impl Format {
@@ -145,6 +149,11 @@ impl Family {
             [b'B', b'M', ..] if chunked::is_bmp(head) => Some(Self::Bmp),
             _ if bmff::is_first_box(head) => Some(Self::Bmff),
             _ if stream::is_asf(head) => Some(Self::Asf),
+            _ if head.starts_with(b"FUJIFILMCCD-RAW ") => Some(Self::Raf),
+            [b'8', b'B', b'P', b'S', 0, 1 | 2, ..] => Some(Self::Psd),
+            // Only the audio and video flags may be set; the header is 9 bytes long.
+            [b'F', b'L', b'V', 1, 1 | 4 | 5, 0, 0, 0, 9, ..] => Some(Self::Flv),
+            _ if stream::is_program(head) => Some(Self::ProgramStream),
             _ if stream::packet_layout(head).is_some() => Some(Self::TransportStream),
             _ => None,
         }
@@ -169,6 +178,9 @@ impl Family {
             Self::Matroska => matroska::measure(&mut window),
             Self::TransportStream => stream::measure_transport(&mut window),
             Self::Asf => stream::measure_asf(&mut window),
+            // Their length is not written anywhere cheap to read: only named files are
+            // recognised, none is carved.
+            Self::Raf | Self::Psd | Self::Flv | Self::ProgramStream => Ok(None),
         }
     }
 
@@ -188,6 +200,9 @@ impl Family {
 
     /// Reads the whole file to tell whether it is sound to the end.
     pub fn verify(self, input: &dyn ReadAt) -> io::Result<Verdict> {
+        if matches!(self, Self::Raf | Self::Psd | Self::Flv | Self::ProgramStream) {
+            return Ok(Verdict::Unchecked);
+        }
         let Some(measured) = self.measure(input)? else { return Ok(Verdict::damaged(0, 1)) };
         let mut window = Window::new(input);
         match self {
@@ -204,6 +219,19 @@ impl Family {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Content, ContentReader};
+
+    struct NoDisk;
+
+    impl ReadAt for NoDisk {
+        fn size(&self) -> u64 {
+            0
+        }
+
+        fn read_at(&self, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
+            Err(io::Error::other("the content is not on a disk"))
+        }
+    }
 
     #[test]
     fn from_name_uses_the_last_extension_in_any_case() {
@@ -218,5 +246,29 @@ mod tests {
         assert_eq!(Family::detect(&[]), None);
         assert_eq!(Family::detect(&[0; HEAD_LENGTH]), None);
         assert_eq!(Family::detect(&[0xFF; HEAD_LENGTH]), None);
+    }
+
+    #[test]
+    fn formats_without_a_length_are_recognised_but_not_measured() -> io::Result<()> {
+        let cases: [(&[u8], &str); 7] = [
+            (b"FUJIFILMCCD-RAW 0201", "raf"),
+            (b"8BPS\x00\x01", "psd"),
+            (b"FLV\x01\x05\x00\x00\x00\x09", "flv"),
+            (b"\x00\x00\x01\xBA\x44\x00", "vob"),
+            (b"\x00\x00\x01\xBA\x21\x00", "mpeg"),
+            (b"\x00\x00\x01\xB3\x16\x00", "mpg"),
+            (b"\x00\x00\x01\xBA\x00\x00", "txt"),
+        ];
+        for (start, extension) in cases {
+            let head = [start, &[0; HEAD_LENGTH]].concat();
+            let family = Family::detect(&head);
+            assert_eq!(family, Format::from_extension(extension).and_then(|format| format.family));
+            let Some(family) = family else { continue };
+            let content = Content::Resident(head);
+            let input = ContentReader::new(&NoDisk, &content, u64::MAX);
+            assert_eq!(family.measure(&input)?, None, "{extension}");
+            assert_eq!(family.verify(&input)?, Verdict::Unchecked, "{extension}");
+        }
+        Ok(())
     }
 }

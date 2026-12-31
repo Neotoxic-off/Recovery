@@ -30,6 +30,8 @@ pub struct Candidate {
     pub format: &'static Format,
     pub size: u64,
     pub modified: Option<i64>,
+    /// `modified` is the time a clock showed, in an unknown time zone.
+    pub modified_is_local: bool,
     pub content: Content,
 }
 
@@ -39,13 +41,6 @@ pub struct Volume {
     pub candidates: Vec<Candidate>,
     pub live: Vec<Candidate>,
     /// Deleted media left out because it is compressed or encrypted.
-    pub skipped: u64,
-}
-
-/// What a scan could not report as files.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ScanSummary {
-    /// Deleted media left out because NTFS compressed or encrypted it.
     pub skipped: u64,
 }
 
@@ -84,6 +79,10 @@ pub enum Flaw {
     Doubtful,
     /// The end is missing.
     Incomplete,
+    /// Put together from two places of the disk that fit each other.
+    Reassembled,
+    /// Neither recognised nor blank: the content may be another file's.
+    Unrecognized,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,9 +115,12 @@ pub struct FoundFile {
     pub kind: Kind,
     pub size: u64,
     pub modified: Option<i64>,
+    /// `modified` is the time a clock showed, in an unknown time zone.
+    #[serde(default)]
+    pub modified_is_local: bool,
     pub metadata: Metadata,
     pub condition: Condition,
-    /// Why the condition is not good.
+    /// Why the condition is not good, or cannot be trusted.
     pub flaw: Option<Flaw>,
     /// Set once the whole content was read.
     pub verdict: Option<Verdict>,
@@ -140,6 +142,9 @@ impl FoundFile {
 }
 
 pub enum ScanEvent {
+    /// Number of deleted media left out because they cannot be read, sent once the
+    /// filesystem is read.
+    Skipped(u64),
     /// Every byte range no live file uses, sent once the filesystem is read.
     Free(Vec<Range<u64>>),
     /// Numbers missing from the names of the drive, deleted files included.
@@ -161,19 +166,20 @@ type Sink<'a> = &'a mut dyn FnMut(ScanEvent);
 ///
 /// # Errors
 /// Fails when the source stops being readable, or with `Interrupted` on cancellation.
-pub fn scan(input: &dyn ReadAt, depth: Depth, sink: Sink) -> io::Result<ScanSummary> {
+pub fn scan(input: &dyn ReadAt, depth: Depth, sink: Sink) -> io::Result<()> {
     if let Some(files) = thumbnails::read(input)? {
         for file in files {
             sink(ScanEvent::Found(file));
         }
-        return Ok(ScanSummary::default());
+        return Ok(());
     }
     let Some(Volume { allocation, candidates, live, skipped }) = read_volume(input, sink)? else {
         let everything = 0..input.size();
         sink(ScanEvent::Free(vec![everything.clone()]));
         search(input, &[everything], None, &BTreeMap::new(), 0, sink)?;
-        return Ok(ScanSummary::default());
+        return Ok(());
     };
+    sink(ScanEvent::Skipped(skipped));
     let free = allocation.free_ranges();
     sink(ScanEvent::Free(free.clone()));
     let names = live.iter().chain(&candidates);
@@ -183,7 +189,7 @@ pub fn scan(input: &dyn ReadAt, depth: Depth, sink: Sink) -> io::Result<ScanSumm
     if depth == Depth::Deep {
         search(input, &free, Some(&allocation), &recovered, 0, sink)?;
     }
-    Ok(ScanSummary { skipped })
+    Ok(())
 }
 
 /// Continues the search of a deep scan from `position`, after the files `found`.
@@ -195,9 +201,11 @@ pub fn resume(
     position: u64,
     found: &[FoundFile],
     sink: Sink,
-) -> io::Result<ScanSummary> {
+) -> io::Result<()> {
     let volume = read_volume(input, sink)?;
-    let skipped = volume.as_ref().map_or(0, |volume| volume.skipped);
+    if let Some(volume) = &volume {
+        sink(ScanEvent::Skipped(volume.skipped));
+    }
     let allocation = volume.map(|volume| volume.allocation);
     let everything = 0..input.size();
     let free = allocation.as_ref().map_or(vec![everything], Allocation::free_ranges);
@@ -205,8 +213,7 @@ pub fn resume(
     let intact = found.iter().filter(|file| file.condition == Condition::Good);
     let recovered = intact.flat_map(|file| file.content.places(u64::MAX));
     let recovered = recovered.map(|place| (place.start, place.end)).collect();
-    search(input, &free, allocation.as_ref(), &recovered, position, sink)?;
-    Ok(ScanSummary { skipped })
+    search(input, &free, allocation.as_ref(), &recovered, position, sink)
 }
 
 /// Lists media present in `snapshot`, an earlier state of a drive, and gone from
@@ -226,7 +233,8 @@ pub fn compare(snapshot: &dyn ReadAt, current: &dyn ReadAt, sink: Sink) -> io::R
     missing.sort_by_key(|file| file.content.first_offset());
     let total = missing.len() as u64;
     for (done, file) in (1..).zip(missing) {
-        let condition = partial_or_good(false, file.content.length() < file.size);
+        let is_damaged = ContentReader::new(snapshot, &file.content, file.size).is_damaged()?;
+        let condition = partial_or_good(false, is_damaged || file.content.length() < file.size);
         sink(ScanEvent::Found(named_file(snapshot, file, condition, Origin::Snapshot)?));
         sink(ScanEvent::Progress { stage: Stage::Check, done, total });
     }
@@ -250,6 +258,7 @@ fn named_file(
         kind: file.format.kind,
         size: file.size,
         modified: file.modified,
+        modified_is_local: file.modified_is_local,
         metadata,
         condition,
         flaw,
@@ -343,7 +352,9 @@ fn judge(
     let is_ambiguous = candidate.format.family == Some(Family::TransportStream);
     let overlap = match &candidate.content {
         Content::Resident(_) => Overlap::None,
-        Content::Extents(extents) => allocation.overlap(extents),
+        Content::Extents(extents) | Content::Compressed { extents, .. } => {
+            allocation.overlap(extents)
+        }
     };
     // Most deleted files end here, without a slow seek to read their content.
     if overlap == Overlap::Start {
@@ -369,8 +380,10 @@ fn judge(
         Some(family) => family.measure(&reader)?.is_some_and(|measured| !measured.complete),
         None => false,
     };
-    let is_short = candidate.content.length() < candidate.size;
-    Ok(Some(partial_or_good(overlap == Overlap::Some, is_broken || is_short)))
+    let is_short = candidate.content.length() < candidate.size || reader.is_damaged()?;
+    let verdict = partial_or_good(overlap == Overlap::Some, is_broken || is_short);
+    let is_unknown = family.is_none() && verdict.0 == Condition::Good;
+    Ok(Some(if is_unknown { (Condition::Good, Some(Flaw::Unrecognized)) } else { verdict }))
 }
 
 fn partial_or_good(is_overwritten: bool, is_incomplete: bool) -> (Condition, Option<Flaw>) {
@@ -482,6 +495,7 @@ fn carve(
         kind: format.kind,
         size: length,
         modified: None,
+        modified_is_local: false,
         metadata,
         condition,
         flaw,
@@ -510,6 +524,7 @@ mod tests {
             format: Format::from_name(name).ok_or(ErrorKind::InvalidInput)?,
             size: content.length(),
             modified: None,
+            modified_is_local: false,
             content,
         })
     }
@@ -547,11 +562,11 @@ mod tests {
             ("a.jpg", "a.jpg", true, doubtful),
             ("a.jpg", "a.mp4", false, doubtful),
             ("b.png", "b.jpg", false, doubtful),
-            // Same container, or a format whose content cannot be recognised.
+            // Same container.
             ("h.mov", "h.mp4", false, good),
             ("o.avif", "o.heic", false, good),
             ("f.tiff", "f.nef", false, good),
-            ("n.mts", "n.mpg", false, good),
+            ("n.mts", "n.mpg", false, doubtful),
         ];
         for (content, name, is_shared, expected) in cases {
             let source = Source::open_image(&media.join(content))?;

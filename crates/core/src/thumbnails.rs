@@ -59,6 +59,7 @@ fn read_entry(input: &dyn ReadAt, position: u64, entry: &[u8]) -> io::Result<Opt
         kind: format.kind,
         size,
         modified: None,
+        modified_is_local: false,
         metadata: Metadata::default(),
         condition: Condition::Good,
         flaw: None,

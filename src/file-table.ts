@@ -1,6 +1,6 @@
 import type { FoundFile } from "./backend";
 import { byId, create } from "./dom";
-import { describeCondition, extensionOf, formatDate, formatSize } from "./text";
+import { describeCondition, extensionOf, formatModified, formatSize } from "./text";
 
 const ROW_HEIGHT = 30;
 const EXTRA_ROWS = 8;
@@ -70,7 +70,7 @@ export class FileTable {
       create("span", "", extensionOf(file.name).toUpperCase()),
       create("span", "", formatSize(file.size)),
       create("span", "", describeCondition(file)),
-      create("span", "", file.modified === null ? "" : formatDate(file.modified)),
+      create("span", "", formatModified(file)),
     );
     for (const cell of row.children) cell.role = "gridcell";
     row.role = "row";

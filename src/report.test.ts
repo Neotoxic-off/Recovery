@@ -9,6 +9,7 @@ const file: RecoveredFile = {
   kind: "image",
   size: 1234,
   modified: 0,
+  modifiedIsLocal: false,
   condition: "good",
   flaw: null,
   verdict: null,

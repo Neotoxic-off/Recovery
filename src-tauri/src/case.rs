@@ -42,7 +42,7 @@ pub struct Subject {
 pub struct Case {
     version: u32,
     pub subject: Subject,
-    /// The drive the image was made from, when known; older saves do not tell.
+    /// The connected drive the image was made from, if any.
     pub image_of: Option<char>,
     pub size: u64,
     /// Tells whether the drive is still the one that was scanned.
@@ -145,8 +145,15 @@ impl Case {
         output.flush()
     }
 
-    /// Deletes the scan saved at `path`, if there is one.
+    /// Deletes the scan saved at `path`, and what a crash left while saving it.
     pub fn forget(path: &Path) -> io::Result<()> {
+        for entry in path.parent().map(fs::read_dir).transpose()?.into_iter().flatten() {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("scan.recovery") && name.ends_with(".partial") {
+                fs::remove_file(entry.path())?;
+            }
+        }
         match fs::remove_file(path) {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -198,6 +205,7 @@ mod tests {
             kind: Kind::Image,
             size: 100,
             modified: Some(-5),
+            modified_is_local: false,
             metadata: Metadata { place: Some([48.5, -2.25]), ..Metadata::default() },
             condition: Condition::Partial,
             flaw: Some(Flaw::Incomplete),

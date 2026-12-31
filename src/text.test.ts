@@ -8,6 +8,7 @@ import {
   extensionOf,
   formatAge,
   formatDuration,
+  formatModified,
   formatSize,
 } from "./text";
 
@@ -65,6 +66,7 @@ describe("condition texts", () => {
     kind: "image",
     size: 1,
     modified: null,
+    modifiedIsLocal: false,
     condition: "good",
     flaw: null,
     verdict: null,
@@ -115,6 +117,17 @@ describe("describeGap", () => {
     ],
   ])("names %j", (gap, expected) => {
     expect(describeGap(gap)).toBe(expected);
+  });
+});
+
+describe("formatModified", () => {
+  it("shows the time of a memory card as it was written", () => {
+    const modified = Date.UTC(2026, 4, 12, 14, 30);
+    expect(formatModified({ modified, modifiedIsLocal: true })).toBe("May 12, 2026, 2:30 PM");
+  });
+
+  it("shows nothing without a date", () => {
+    expect(formatModified({ modified: null, modifiedIsLocal: false })).toBe("");
   });
 });
 

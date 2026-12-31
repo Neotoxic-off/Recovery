@@ -148,9 +148,25 @@ fn recover_file(
 
 fn create_copy(destination: &Path, file: &FoundFile, name: &str) -> io::Result<(File, PathBuf)> {
     let mut folder = destination.to_path_buf();
-    folder.extend(file.folder.split('\\').filter(|part| !part.is_empty()).map(safe_name));
     fs::create_dir_all(&folder)?;
+    for part in file.folder.split('\\').filter(|part| !part.is_empty()) {
+        folder.push(safe_name(part));
+        enter(&folder)?;
+    }
     create_unique(&folder, &safe_name(name))
+}
+
+/// Creates `folder` if needed. A link already there could lead back to the scanned drive.
+fn enter(folder: &Path) -> io::Result<()> {
+    match fs::create_dir(folder) {
+        Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    if fs::symlink_metadata(folder)?.is_symlink() {
+        let message = format!("{} is a link to another folder", folder.display());
+        return Err(io::Error::other(message));
+    }
+    Ok(())
 }
 
 fn stem(name: &str) -> &str {
@@ -359,6 +375,24 @@ fn is_port(stem: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn a_link_in_the_destination_is_not_followed() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let (inside, outside) = (folder.path().join("inside"), folder.path().join("outside"));
+        enter(&inside)?;
+        enter(&inside)?;
+        fs::create_dir(&outside)?;
+        let link = inside.join("link");
+        let mut link_command = Command::new("cmd");
+        link_command.args(["/C", "mklink", "/J"]).args([&link, &outside]);
+        assert!(link_command.output()?.status.success());
+
+        assert!(enter(&link).is_err());
+        assert!(enter(&inside.join("missing/folder")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn safe_name_neutralises_dangerous_names() {

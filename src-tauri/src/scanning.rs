@@ -4,7 +4,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use recovery_core::{Cancellable, Depth, ScanEvent, Source, Stage, compare, resume, scan};
+use recovery_core::{
+    Cancellable, Depth, ScanEvent, Source, Stage, compare, fingerprint, resume, scan,
+};
 use tauri::ipc::Channel;
 
 use crate::case::{Case, Subject, Target};
@@ -38,9 +40,8 @@ pub fn start(
 ) -> CommandResult<()> {
     *workspace.session.write()? = None;
     let source = open(workspace, &subject.target)?;
-    let image_of = workspace.imaged_drive(&subject.target)?;
     let mut case = Case::new(subject, &source, depth)?;
-    case.image_of = image_of;
+    case.image_of = imaged_drive(workspace, &case);
     run(workspace, Arc::new(source), case, backup, updates)
 }
 
@@ -94,18 +95,17 @@ impl Recorder<'_> {
             let current = Cancellable { input: &current, cancelled };
             return compare(&input, &current, &mut |event| self.record(event));
         }
-        let summary = match self.case.position {
+        match self.case.position {
             Some(position) => resume(&input, position, &found, &mut |event| self.record(event)),
             None => scan(&input, self.case.depth, &mut |event| self.record(event)),
-        }?;
-        self.case.skipped = summary.skipped;
-        Ok(())
+        }
     }
 
     fn record(&mut self, event: ScanEvent) {
         match event {
             ScanEvent::Free(ranges) => self.case.map.set_free(&ranges),
             ScanEvent::Gaps(gaps) => self.case.gaps = gaps,
+            ScanEvent::Skipped(count) => self.case.skipped = count,
             ScanEvent::Searched(range) => {
                 self.case.map.add_searched(&range);
                 self.case.position = self.case.position.max(Some(range.end));
@@ -159,6 +159,27 @@ fn is_elsewhere(path: &std::path::Path, scanned: Option<char>) -> bool {
     path.parent().is_some_and(|folder| is_on_drive(folder, scanned).is_ok_and(|is_on| !is_on))
 }
 
+/// The connected drive an image was made from, whatever program made it.
+pub fn imaged_drive(workspace: &Workspace, case: &Case) -> Option<char> {
+    if !matches!(case.subject.target, Target::Image { .. }) {
+        return None;
+    }
+    let drives = workspace.drives.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let letters = drives.iter().map(|drive| drive.letter);
+    same_volume(case, letters, |letter| open(workspace, &Target::Drive { letter }))
+}
+
+/// A drive that cannot be read cannot be told apart: it is left out.
+fn same_volume(
+    case: &Case,
+    mut letters: impl Iterator<Item = char>,
+    open: impl Fn(char) -> io::Result<Source>,
+) -> Option<char> {
+    letters.find(|letter| {
+        open(*letter).and_then(|drive| fingerprint(&drive)).is_ok_and(|own| own == case.fingerprint)
+    })
+}
+
 pub fn open(workspace: &Workspace, target: &Target) -> io::Result<Source> {
     let letter = match target {
         Target::Image { path } => return Source::open_image(path),
@@ -195,13 +216,17 @@ mod tests {
         let letter = folder.path().to_string_lossy().chars().next().ok_or("no letter")?;
         let workspace = Workspace::default();
         let Target::Image { path } = ntfs_image() else { return Err("no image".into()) };
-        workspace.remember_image(&path, letter).map_err(|error| error.detail)?;
-
         scan_ntfs(&workspace, Depth::Deep, &backup).map_err(|error| error.detail)?;
-
         let session = workspace.session.read().map_err(|error| error.to_string())?;
-        assert_eq!(session.as_ref().and_then(|session| session.case.drive()), Some(letter));
-        assert!(!backup.exists());
+        let case = &session.as_ref().ok_or("no session")?.case;
+        let open = |drive| match drive {
+            'X' => Err(io::Error::other("unreadable")),
+            'Y' => Source::open_image(&path.with_file_name("exfat.img")),
+            _ => Source::open_image(&path),
+        };
+
+        assert_eq!(same_volume(case, ['X', 'Y', letter].into_iter(), open), Some(letter));
+        assert_eq!(same_volume(case, ['X', 'Y'].into_iter(), open), None);
         Ok(())
     }
 

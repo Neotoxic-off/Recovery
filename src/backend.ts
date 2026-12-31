@@ -18,7 +18,14 @@ export type Stage = "index" | "check" | "search";
 export type Depth = "quick" | "deep";
 
 export type Flaw =
-  "overwritten" | "partlyOverwritten" | "erased" | "replaced" | "incomplete" | "doubtful";
+  | "overwritten"
+  | "partlyOverwritten"
+  | "erased"
+  | "replaced"
+  | "incomplete"
+  | "doubtful"
+  | "reassembled"
+  | "unrecognized";
 
 /** Result of reading a whole file, not just its structure. */
 export type Verdict =
@@ -81,6 +88,8 @@ export interface FoundFile {
   readonly kind: Kind;
   readonly size: number;
   readonly modified: number | null;
+  /** Written as a clock showed it, without its time zone. */
+  readonly modifiedIsLocal: boolean;
   readonly condition: Condition;
   readonly flaw: Flaw | null;
   readonly verdict: Verdict | null;
@@ -106,6 +115,8 @@ export interface ScanResult extends Figures {
   readonly isResumable: boolean;
   /** Deleted files left out because they are compressed or encrypted. */
   readonly skipped: number;
+  /** Letter of the drive the files come from, even through an image of it. */
+  readonly drive: string | null;
   readonly gaps: readonly Gap[];
   readonly files: readonly FoundFile[];
 }

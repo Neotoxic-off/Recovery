@@ -78,6 +78,7 @@ pub async fn scan_result(app: AppHandle) -> CommandResult<ScanResult> {
         is_resumable: case.is_resumable(),
         gaps: case.gaps.clone(),
         skipped: case.skipped,
+        drive: case.drive(),
         figures: Figures::new(case),
         files: files.collect(),
     })
@@ -95,7 +96,7 @@ pub async fn save_case(app: AppHandle, path: PathBuf) -> CommandResult<()> {
 #[tauri::command]
 pub async fn open_case(app: AppHandle, path: PathBuf) -> CommandResult<()> {
     run_alone(app, move |workspace| {
-        let case = Case::load(&path)?;
+        let mut case = Case::load(&path)?;
         if case.names_remote_image(&path) {
             return Err(CommandError::new(ErrorCode::RemoteImage, &case.subject.name));
         }
@@ -103,6 +104,7 @@ pub async fn open_case(app: AppHandle, path: PathBuf) -> CommandResult<()> {
         if !case.matches(&source)? {
             return Err(CommandError::new(ErrorCode::Changed, &case.subject.name));
         }
+        case.image_of = scanning::imaged_drive(workspace, &case);
         let id = workspace.last_session.fetch_add(1, Ordering::Relaxed) + 1;
         *workspace.session.write()? = Some(Session { id, source: Arc::new(source), case });
         Ok(())
@@ -137,7 +139,6 @@ pub async fn create_image(
         let mut report = every_interval(workspace, &copied);
         let name = format!("drive-{letter}");
         let image = recovery_core::create_image(&input, &folder, &name, &mut report)?;
-        workspace.remember_image(&image.path, letter)?;
         let unreadable_bytes = image.unreadable.iter().map(|place| place.end - place.start).sum();
         Ok(ImageView {
             path: image.path,
@@ -213,7 +214,14 @@ pub async fn cancel(app: AppHandle) {
 }
 
 #[tauri::command]
-pub async fn save_report(destination: PathBuf, text: String) -> CommandResult<PathBuf> {
+pub async fn save_report(
+    app: AppHandle,
+    destination: PathBuf,
+    text: String,
+) -> CommandResult<PathBuf> {
+    if let Some(session) = app.state::<Workspace>().session.read()?.as_ref() {
+        refuse_scanned_drive(session.case.drive(), &destination)?;
+    }
     Ok(recovery_core::save_report(&destination, &text)?)
 }
 

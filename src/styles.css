@@ -336,10 +336,6 @@ main {
 
 /* Scan */
 
-#page-scan {
-  overflow-y: auto;
-}
-
 #stats {
   display: flex;
   gap: 24px;
@@ -529,6 +525,7 @@ th,
 td {
   padding: 0 8px;
   text-align: right;
+  white-space: nowrap;
 }
 
 :is(th, td):nth-child(-n + 2) {
@@ -1291,48 +1288,44 @@ button:active:enabled:not(.link, .inspector-preview, .table-head button) {
   }
 }
 
-/* Room for the figures beside the ring. */
+#page-scan:not([hidden]) {
+  display: grid;
+  grid-template:
+    "header header" auto
+    "status status" auto
+    "chart extensions" minmax(0, 1fr)
+    "map map" auto / minmax(0, 1fr) minmax(376px, 35%);
 
-@media (width >= 1100px) {
-  #page-scan:not([hidden]) {
-    display: grid;
-    grid-template:
-      "header header" auto
-      "status status" auto
-      "chart extensions" minmax(0, 1fr)
-      "map map" auto / minmax(0, 1fr) 430px;
+  header {
+    grid-area: header;
+  }
 
-    header {
-      grid-area: header;
-    }
+  .chart {
+    grid-area: chart;
+    margin: 0 0 12px 14px;
+    border-radius: 18px;
+    background: var(--card);
+  }
 
-    .chart {
-      grid-area: chart;
-      margin: 0 0 12px 14px;
-      border-radius: 18px;
-      background: var(--card);
-    }
+  .extensions {
+    grid-area: extensions;
+    margin: 0 14px 12px 12px;
+    border-radius: 18px;
+  }
 
-    .extensions {
-      grid-area: extensions;
-      margin: 0 14px 12px 12px;
-      border-radius: 18px;
-    }
+  /* The color of the extension already tells photos from videos. */
+  :is(th, td):nth-child(2) {
+    display: none;
+  }
 
-    /* The color of the extension already tells photos from videos. */
-    :is(th, td):nth-child(2) {
-      display: none;
-    }
+  .map {
+    grid-area: map;
+    margin-bottom: 14px;
+    border-radius: 18px;
+  }
 
-    .map {
-      grid-area: map;
-      margin-bottom: 14px;
-      border-radius: 18px;
-    }
-
-    .scan-bar {
-      grid-area: status;
-    }
+  .scan-bar {
+    grid-area: status;
   }
 }
 

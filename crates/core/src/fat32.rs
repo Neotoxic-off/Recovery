@@ -90,6 +90,7 @@ pub fn read(input: &dyn ReadAt, progress: Progress) -> io::Result<Option<Volume>
                     format,
                     size: u64::from(entry.size),
                     modified: entry.modified,
+                    modified_is_local: true,
                     content: Content::Extents(extents),
                 });
             }

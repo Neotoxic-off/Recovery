@@ -60,6 +60,8 @@ pub struct ScanResult {
     pub figures: Figures,
     pub gaps: Vec<Gap>,
     pub skipped: u64,
+    /// Where nothing may be saved.
+    pub drive: Option<char>,
     pub files: Vec<FileView>,
 }
 
@@ -85,7 +87,7 @@ impl FileView {
     pub fn new(id: usize, file: &FoundFile) -> Self {
         let fragments = match &file.content {
             Content::Resident(_) => 1,
-            Content::Extents(extents) => extents.len(),
+            Content::Extents(extents) | Content::Compressed { extents, .. } => extents.len(),
         };
         Self { id, position: file.content.first_offset(), fragments, file: file.clone() }
     }

@@ -55,6 +55,7 @@ let drive: Drive | null = null;
 let hasMethod = false;
 /** Where the listed files come from. */
 let scanned: Subject | null = null;
+let scannedDrive: string | null = null;
 let filesFound = 0;
 let drives: readonly Drive[] = [];
 let snapshots: readonly Snapshot[] | null = [];
@@ -265,12 +266,12 @@ async function openImage(): Promise<void> {
   const path = await chooseImage();
   if (path === null) return;
   hasMethod = false;
-  await scanImage(path);
+  await scanImage(path, path);
 }
 
-async function scanImage(path: string): Promise<void> {
+async function scanImage(path: string, details: string): Promise<void> {
   const name = path.slice(path.lastIndexOf("\\") + 1);
-  await scan({ target: { type: "image", path }, name, details: path }, "deep");
+  await scan({ target: { type: "image", path }, name, details }, "deep");
 }
 
 async function scan(subject: Subject, depth: Depth): Promise<void> {
@@ -310,6 +311,7 @@ async function showResult(title: string, completed: Completed | null): Promise<v
     const result = await scanResult();
     const { files, subject, skipped, isResumable } = result;
     scanned = subject;
+    scannedDrive = result.drive;
     filesFound = files.length;
     filesPage.show(result);
     scanPage.showResult(subject, result);
@@ -360,7 +362,7 @@ async function imageDrive({ letter, size }: Drive): Promise<void> {
     }),
   );
   if (image === null) return;
-  await scanImage(image.path);
+  await scanImage(image.path, `${image.path}, SHA-256: ${image.sha256}`);
   if (image.missingFrom !== null) {
     showNotice(
       `The drive stopped responding after ${formatSize(image.missingFrom)}. The image is incomplete, but it was kept and scanned.`,
@@ -409,12 +411,11 @@ async function verify(files: readonly FoundFile[]): Promise<void> {
 }
 
 function loadOf(files: readonly FoundFile[]): Load {
-  const target = scanned?.target;
   return {
     files: files.length,
     size: files.reduce((size, file) => size + file.size, 0),
     source: scanned?.name ?? "",
-    letter: target === undefined || target.type === "image" ? null : target.letter,
+    letter: scannedDrive,
   };
 }
 

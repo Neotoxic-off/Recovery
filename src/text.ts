@@ -63,12 +63,16 @@ const FLAW_REASONS: Readonly<Record<Flaw, string>> = {
   replaced: "Its place on the disk holds something else",
   incomplete: "The end of the file is missing",
   doubtful: "This place on the disk may hold another deleted file. Check the picture",
+  reassembled: "Joined from two places on the disk without the file index. Check the picture",
+  unrecognized: "Recovery cannot check this format: open the copy to be sure",
 };
 
 /** One or two words for lists: the full check wins over the first impression. */
 export function describeCondition({ condition, flaw, verdict }: FoundFile): string {
   // A sound picture can still be the wrong one.
   if (flaw === "doubtful") return "Doubtful";
+  if (flaw === "unrecognized") return "Not checked";
+  if (flaw === "reassembled") return "Reassembled";
   if (verdict?.state === "verified") return "Verified";
   if (verdict?.state !== "damaged" || verdict.intactPercent === null) {
     return CONDITION_NAMES[condition];
@@ -78,7 +82,7 @@ export function describeCondition({ condition, flaw, verdict }: FoundFile): stri
 
 /** Why the condition is what it is. */
 export function explainCondition({ flaw, verdict }: FoundFile): string {
-  if (flaw === "doubtful") return FLAW_REASONS[flaw];
+  if (flaw === "doubtful" || flaw === "reassembled") return FLAW_REASONS[flaw];
   switch (verdict?.state) {
     case "verified":
       return "Read to the end without an error";
@@ -102,6 +106,18 @@ export function formatAge(time: number, now: number): string {
   if (days < 60) return relativeFormat.format(-days, "day");
   if (days < 730) return relativeFormat.format(-Math.floor(days / 30.44), "month");
   return relativeFormat.format(-Math.floor(days / 365.25), "year");
+}
+
+const clockFormat = new Intl.DateTimeFormat("en", {
+  dateStyle: "medium",
+  timeStyle: "short",
+  timeZone: "UTC",
+});
+
+/** Memory cards keep the time of the camera without its zone: it is shown as written. */
+export function formatModified(file: Pick<FoundFile, "modified" | "modifiedIsLocal">): string {
+  if (file.modified === null) return "";
+  return (file.modifiedIsLocal ? clockFormat : dateFormat).format(file.modified);
 }
 
 export const formatDate = (milliseconds: number): string => dateFormat.format(milliseconds);

@@ -1,11 +1,9 @@
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
 
 use recovery_core::{RecoveredFile, Source};
 
-use crate::case::{Case, Target};
+use crate::case::Case;
 use crate::drives::Drive;
 use crate::error::{CommandError, CommandResult, ErrorCode};
 
@@ -23,25 +21,12 @@ pub struct Workspace {
     pub last_session: AtomicU32,
     /// Every file recovered since the app started, by identifier.
     pub recovered: Mutex<Vec<RecoveredFile>>,
-    /// The drive each image made since the app started is a copy of.
-    pub images: Mutex<HashMap<PathBuf, char>>,
     pub cancelled: AtomicBool,
     /// Held during a scan or a recovery: they never overlap.
     pub busy: Mutex<()>,
 }
 
 impl Workspace {
-    pub fn remember_image(&self, image: &Path, letter: char) -> CommandResult<()> {
-        self.images.lock()?.insert(image.canonicalize()?, letter);
-        Ok(())
-    }
-
-    /// The drive a target is an image of, when this app made it.
-    pub fn imaged_drive(&self, target: &Target) -> CommandResult<Option<char>> {
-        let Target::Image { path } = target else { return Ok(None) };
-        Ok(self.images.lock()?.get(&path.canonicalize()?).copied())
-    }
-
     /// Reserves the disk for one task. A task that panicked no longer holds it.
     pub fn claim(&self) -> CommandResult<MutexGuard<'_, ()>> {
         match self.busy.try_lock() {

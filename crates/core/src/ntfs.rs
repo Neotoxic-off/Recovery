@@ -5,7 +5,7 @@ use std::io;
 
 use crate::allocation::Allocation;
 use crate::bytes::{array_at, index, u16_le, u32_le, u64_le, utf16_le};
-use crate::content::{Content, ContentReader, Extent};
+use crate::content::{Content, ContentReader, Extent, is_valid_unit};
 use crate::formats::Format;
 use crate::scan::{Candidate, Progress, Volume};
 use crate::source::ReadAt;
@@ -23,7 +23,9 @@ const FILE_NAME: u32 = 0x30;
 const DATA: u32 = 0x80;
 const END_OF_ATTRIBUTES: u32 = 0xFFFF_FFFF;
 
-const COMPRESSED_OR_ENCRYPTED: u16 = 0x40FF;
+const COMPRESSION_MASK: u16 = 0x00FF;
+const LZNT1: u16 = 1;
+const ENCRYPTED: u16 = 0x4000;
 const DOS_NAMESPACE: u8 = 2;
 /// Most parts of a path, file name included.
 pub const MAX_DEPTH: usize = 128;
@@ -36,11 +38,13 @@ struct Geometry {
     cluster_count: u64,
 }
 
+#[derive(Clone)]
 struct Data {
     size: u64,
-    /// Position of these extents in the file; not zero in extension records.
+    /// Position of these extents in the file; not zero in extension records, where
+    /// everything else but the extents is meaningless.
     first_cluster: u64,
-    /// Compressed or encrypted: its extents do not hold the file as it was.
+    /// Encrypted, or compressed in an unknown way: it cannot be read.
     is_packed: bool,
     content: Content,
 }
@@ -82,11 +86,7 @@ struct MediaFile {
 /// Extents of a file, kept in an extension record.
 struct Fragment {
     base_sequence: u16,
-    /// Of the whole file; only meaningful when `first_cluster` is zero.
-    size: u64,
-    first_cluster: u64,
-    is_packed: bool,
-    extents: Vec<Extent>,
+    data: Data,
 }
 
 /// Fragments by the number of the record they extend, and whether they are in use.
@@ -215,7 +215,7 @@ fn read_allocation(
     let Some(Data { mut content, .. }) = table.bitmap.take() else {
         return Ok(None);
     };
-    if let Content::Extents(extents) = &mut content {
+    if let Some(extents) = content.extents_mut() {
         let fragments = table.fragments.get(&(BITMAP_RECORD, true));
         append_fragments(extents, fragments.into_iter().flatten(), geometry);
     }
@@ -237,11 +237,14 @@ fn append_fragments<'a>(
 ) {
     let mut length: u64 = extents.iter().map(|extent| extent.length).sum();
     let mut sorted: Vec<&Fragment> = fragments.collect();
-    sorted.sort_by_key(|fragment| fragment.first_cluster);
-    for Fragment { first_cluster, extents: following, .. } in sorted {
-        if first_cluster.checked_mul(geometry.cluster_size) == Some(length) {
-            extents.extend(following);
-            length += following.iter().map(|extent| extent.length).sum::<u64>();
+    sorted.sort_by_key(|fragment| fragment.data.first_cluster);
+    for Fragment { data, .. } in sorted {
+        let following = data.content.length();
+        if data.first_cluster.checked_mul(geometry.cluster_size) == Some(length)
+            && let Some(longer) = length.checked_add(following)
+        {
+            extents.extend(data.content.extents());
+            length = longer;
         }
     }
 }
@@ -285,20 +288,15 @@ impl Table {
 
     fn add_fragment(&mut self, record: Record, in_use: bool) {
         let base_sequence = record.base_sequence;
-        if let Some(Data { size, first_cluster, is_packed, content: Content::Extents(extents) }) =
-            record.data
+        if let Some(data) = record.data
+            && !matches!(data.content, Content::Resident(_))
         {
-            self.fragments.entry((record.base, in_use)).or_default().push(Fragment {
-                base_sequence,
-                size,
-                first_cluster,
-                is_packed,
-                extents,
-            });
+            let fragments = self.fragments.entry((record.base, in_use)).or_default();
+            fragments.push(Fragment { base_sequence, data });
         }
     }
 
-    /// The readable files, and how many others are compressed or encrypted.
+    /// The readable files, and how many others are encrypted.
     fn candidates(&self, files: Vec<MediaFile>, geometry: &Geometry) -> (Vec<Candidate>, u64) {
         let mut candidates = Vec::new();
         let mut skipped = 0;
@@ -317,11 +315,10 @@ impl Table {
         let fragments = self.fragments_of(file);
         let own = file.data.take().filter(|data| data.first_cluster == 0);
         let mut data = own.or_else(|| {
-            let start = fragments.iter().find(|fragment| fragment.first_cluster == 0)?;
-            let content = Content::Extents(Vec::new());
-            Some(Data { size: start.size, first_cluster: 0, is_packed: start.is_packed, content })
+            let start = fragments.iter().find(|fragment| fragment.data.first_cluster == 0)?;
+            Some(start.data.clone())
         })?;
-        if let Content::Extents(extents) = &mut data.content {
+        if let Some(extents) = data.content.extents_mut() {
             append_fragments(extents, fragments.into_iter(), geometry);
         }
         Some(data)
@@ -347,6 +344,7 @@ impl Table {
             format: file.format,
             size: data.size,
             modified: file.modified,
+            modified_is_local: false,
             content: data.content,
         }
     }
@@ -495,20 +493,33 @@ fn parse_name(value: &[u8]) -> Option<Name> {
 }
 
 fn parse_data(attribute: &[u8], geometry: &Geometry) -> Option<Data> {
-    let is_packed = u16_le(attribute, 12)? & COMPRESSED_OR_ENCRYPTED != 0;
+    let flags = u16_le(attribute, 12)?;
+    let is_encrypted = flags & ENCRYPTED != 0;
     if let Some(value) = resident_value(attribute) {
         let size = value.len() as u64;
         let content = Content::Resident(value.to_vec());
-        return Some(Data { size, first_cluster: 0, is_packed, content });
+        return Some(Data { size, first_cluster: 0, is_packed: is_encrypted, content });
     }
     let runs = attribute.get(usize::from(u16_le(attribute, 32)?)..)?;
-    let extents = if is_packed { Vec::new() } else { parse_runs(runs, geometry)? };
+    let extents = if is_encrypted { Vec::new() } else { parse_runs(runs, geometry)? };
+    let compression = flags & COMPRESSION_MASK;
+    let unit = compression_unit(attribute, geometry).filter(|_| compression == LZNT1);
+    let content = match unit {
+        Some(unit) => Content::Compressed { unit, initialised: u64_le(attribute, 56)?, extents },
+        None => Content::Extents(extents),
+    };
     Some(Data {
         size: u64_le(attribute, 48)?,
         first_cluster: u64_le(attribute, 16)?,
-        is_packed,
-        content: Content::Extents(extents),
+        is_packed: is_encrypted || (compression != 0 && unit.is_none()),
+        content,
     })
+}
+
+/// Stored as a power of two of clusters; zero when there is none.
+fn compression_unit(attribute: &[u8], geometry: &Geometry) -> Option<u64> {
+    let exponent = attribute.get(34).copied().filter(|exponent| (1..=16).contains(exponent))?;
+    geometry.cluster_size.checked_mul(1 << exponent).filter(|unit| is_valid_unit(*unit))
 }
 
 /// Decodes (length, relative position) pairs; `None` if any leaves the volume.
@@ -571,6 +582,35 @@ mod tests {
         assert_eq!(parse_runs(&[0x21, 0x02, 0xE7, 0x03], &GEOMETRY), None);
         assert_eq!(parse_runs(&[0x11, 0x01, 0xFF], &GEOMETRY), None);
         assert_eq!(parse_runs(&[0x88, 0x01], &GEOMETRY), None);
+    }
+
+    #[test]
+    fn only_content_that_cannot_be_read_is_packed() {
+        // Resident or not, flags, power of the compression unit.
+        let cases = [
+            ([0, 0, 0], None, false),
+            ([0, 1, 0], None, false),
+            ([1, 0, 0], None, false),
+            ([1, 1, 4], Some(65_536), false),
+            ([1, 1, 0], None, true),
+            ([1, 1, 63], None, true),
+            ([1, 2, 4], None, true),
+        ];
+        for ([non_resident, flags, exponent], expected, is_packed) in cases {
+            let mut attribute = [0; 80];
+            attribute[8] = non_resident;
+            attribute[12] = flags;
+            attribute[34] = exponent;
+            attribute[if non_resident == 0 { 20 } else { 32 }] = 72;
+            let Some(data) = parse_data(&attribute, &GEOMETRY) else { panic!("no data") };
+            let unit = match data.content {
+                Content::Compressed { unit, .. } => Some(unit),
+                _ => None,
+            };
+            assert_eq!((unit, data.is_packed), (expected, is_packed), "{flags} {exponent}");
+            attribute[13] = 0x40;
+            assert!(parse_data(&attribute, &GEOMETRY).is_some_and(|data| data.is_packed));
+        }
     }
 
     fn recycle_file(path: &str) -> Vec<u8> {
