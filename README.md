@@ -11,11 +11,16 @@ Run `recovery.exe`, pick a drive, and start a scan. Windows asks for administrat
 
 A drive without a readable filesystem always gets a full search.
 
-| Page      | Content                                                                                          |
-| --------- | ------------------------------------------------------------------------------------------------ |
-| Overview  | Live figures by type, extension and condition, and a map of the disk blocks. Never file contents |
-| Files     | What a finished scan found: sort, filter, inspect, choose, recover                               |
-| Recovered | The recovered copies, with SHA-256, origin and report                                            |
+The window is an assistant, one question at a time. The steps at the top lead back to any earlier answer.
+
+| Step        | Content                                                                                          |
+| ----------- | ------------------------------------------------------------------------------------------------ |
+| Source      | A drive, an earlier date of a drive, a disk image, a saved scan                                  |
+| Method      | Quick Scan, Deep Scan or a copy of the drive first; the date for a Windows snapshot              |
+| Scan        | Live figures by type, extension and condition, and a map of the disk blocks. Never file contents |
+| Files       | What the scan found: sort, filter, inspect, choose                                               |
+| Destination | The folder to save to, never on the scanned drive                                                |
+| Result      | The recovered copies, with SHA-256, origin and report                                            |
 
 | Shortcut    | Action                      |
 | ----------- | --------------------------- |
@@ -27,14 +32,14 @@ A drive without a readable filesystem always gets a full search.
 
 ## More tools
 
-- **Diagnosis**: selecting a drive samples its free space and says whether a deep scan is worth it. An estimate, not a promise.
-- **Create Image…**: copies a drive to a file, with a log of its unreadable places, then scans the copy. Best for a failing drive. When the drive stops responding, the incomplete image is kept and marked as such.
-- **Save Scan… / Resume**: a stopped deep scan goes on from where it was. The latest deep scan is also saved every minute, unless `%LOCALAPPDATA%` is on the scanned drive (usually the Windows drive): then use **Save Scan…**. The saved list holds file names, dates and places in clear; **Forget last scan** deletes it. A saved scan is refused when the drive is another one or was formatted.
+- **Diagnosis**: choosing a drive samples its free space and says whether a deep scan is worth it. An estimate, not a promise.
+- **Copy the Drive First**: copies a drive to a file, with a log of its unreadable places, then scans the copy. Best for a failing drive. When the drive stops responding, the incomplete image is kept and marked as such.
+- **Save Scan… / Resume**: a stopped deep scan goes on from where it was. The latest deep scan is also saved every minute, unless `%LOCALAPPDATA%` is on the scanned drive (usually the Windows drive): then use **Save Scan…**. The saved list holds file names, dates and places in clear; **Forget Last Scan** deletes it. A saved scan is refused when the drive is another one or was formatted.
 - **Verify**: reads whole files. JPEG (except progressive) and PNG are fully checked; MP4 and MOV have the place of every frame checked, not the picture itself. Other formats have no full check.
 - **Missing numbers**: lists gaps in camera numbering, such as `IMG_0412 to IMG_0431`. A lead, not proof.
-- **Snapshots**: a short assistant (drive, date on a timeline, results) that lists photos and videos present in a Windows shadow copy and gone or changed today. It compares names, sizes and dates, not contents.
+- **Earlier Date of a Drive**: lists photos and videos present in a Windows shadow copy and gone or changed today. It compares names, sizes and dates, not contents.
 - **Repair Video…**: rebuilds an MP4 or MOV whose recording was cut, with a healthy video of the same camera. H.264 and HEVC, picture only, no sound.
-- **Previews**: a damaged photo is recovered with the smaller picture stored inside it, when that one is sound. **Open Disk Image** also reads the thumbnail caches of Windows (`thumbcache_*.db`).
+- **Previews**: a damaged photo is recovered with the smaller picture stored inside it, when that one is sound. **Disk Image** also reads the thumbnail caches of Windows (`thumbcache_*.db`).
 
 Date, camera and place come from the file itself and can be wrong or edited.
 
@@ -46,7 +51,7 @@ Each recovery saves `recovery-report.csv` next to the files: path, SHA-256, size
 
 Previews and rebuilt videos are marked as such in the report: they are not the original files.
 
-Windows itself writes to a mounted drive. For evidence, use a hardware write blocker or make a raw image first, then choose **Open Disk Image**.
+Windows itself writes to a mounted drive. For evidence, use a hardware write blocker or make a raw image first, then choose **Disk Image**.
 
 ## How it works
 

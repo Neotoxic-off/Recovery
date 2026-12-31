@@ -6,6 +6,7 @@ import {
   describeGap,
   explainCondition,
   extensionOf,
+  formatAge,
   formatDuration,
   formatSize,
 } from "./text";
@@ -114,5 +115,17 @@ describe("describeGap", () => {
     ],
   ])("names %j", (gap, expected) => {
     expect(describeGap(gap)).toBe(expected);
+  });
+});
+
+describe("formatAge", () => {
+  it.each([
+    [0, "today"],
+    [1, "yesterday"],
+    [12, "12 days ago"],
+    [92, "3 months ago"],
+    [800, "2 years ago"],
+  ])("%i days", (days, expected) => {
+    expect(formatAge(0, days * 86_400_000)).toBe(expected);
   });
 });

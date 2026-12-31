@@ -2,7 +2,6 @@
   --content: #110e12;
   --card: #19151a;
   --raised: #211c22;
-  --sidebar: rgb(9 7 9 / 82%);
   --control: rgb(150 136 144 / 20%);
   --hover: rgb(255 235 243 / 5%);
   --line: rgb(255 235 243 / 6%);
@@ -39,11 +38,8 @@
 }
 
 body {
-  display: grid;
-  grid-template-columns: 236px 1fr;
   height: 100vh;
   overflow: hidden;
-  background: var(--sidebar);
   user-select: none;
 }
 
@@ -210,19 +206,21 @@ progress:indeterminate::-webkit-progress-bar {
   }
 }
 
-/* Sidebar: the window material shows through. */
+/* Window */
 
-#sidebar {
-  padding: 0 10px 16px;
-  overflow-y: auto;
+main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: radial-gradient(90% 60% at 50% 0, var(--glow), transparent), var(--content);
 }
 
 .brand {
   display: flex;
   align-items: center;
   gap: 9px;
-  height: 58px;
-  padding: 0 8px;
+  padding-left: 18px;
   font-size: 15px;
   font-weight: 600;
 }
@@ -232,102 +230,21 @@ progress:indeterminate::-webkit-progress-bar {
   pointer-events: none;
 }
 
-.row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  height: auto;
-  min-height: 34px;
-  padding: 5px 8px;
-  border-radius: 10px;
-  background: none;
-  text-align: left;
-}
-
-.row:hover:enabled {
-  background: var(--hover);
-}
-
-.row[aria-current] {
-  background: var(--selected);
-}
-
-.row .icon {
-  color: var(--label-2);
-}
-
-.row[aria-current] .icon {
-  color: var(--accent-text);
-}
-
-.row-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.row small {
-  display: block;
-  color: var(--label-2);
-  font-size: 12px;
-}
-
-#nav-files-count {
-  color: var(--label-2);
-}
-
-.section-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 18px;
-  padding-left: 8px;
-}
-
-.section-title h2 {
-  color: var(--label-2);
-  font-size: 12px;
-}
-
-#refresh {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  padding: 0;
-  background: none;
-  color: var(--label-2);
-}
-
-#refresh .icon {
-  width: 15px;
-}
-
-/* Window */
-
-main {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  margin: 8px 8px 8px 0;
-  overflow: hidden;
-  border-radius: 16px;
-  background: radial-gradient(90% 60% at 50% 0, var(--glow), transparent), var(--content);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-
+/* The way there stays in the middle, whatever is on its sides. */
 .titlebar {
-  display: flex;
+  display: grid;
   flex: none;
-  justify-content: end;
-  height: 34px;
+  grid-template-columns: 1fr auto 1fr;
+  height: 54px;
+  margin-bottom: 8px;
 }
 
-.titlebar button {
+.window-buttons {
+  display: flex;
+  justify-self: end;
+}
+
+.window-buttons button {
   display: grid;
   place-items: center;
   width: 46px;
@@ -337,15 +254,15 @@ main {
   background: none;
 }
 
-.titlebar button:hover {
+.window-buttons button:hover {
   background: var(--control);
 }
 
-.titlebar #close:hover {
+.window-buttons #close:hover {
   background: #c42b1c;
 }
 
-.titlebar svg {
+.window-buttons svg {
   width: 10px;
   height: 10px;
   overflow: visible;
@@ -417,7 +334,11 @@ main {
   min-width: 0;
 }
 
-/* Overview */
+/* Scan */
+
+#page-scan {
+  overflow-y: auto;
+}
 
 #stats {
   display: flex;
@@ -438,12 +359,6 @@ main {
     sans-serif;
 }
 
-[data-state="idle"] :is(#stats, .map, .extensions),
-#page-overview:not([data-state="idle"]) #guide,
-#guide:has(#advice:empty) {
-  display: none;
-}
-
 .unseen {
   position: absolute;
   width: 1px;
@@ -452,41 +367,10 @@ main {
   clip-path: inset(50%);
 }
 
-#guide {
-  flex: none;
-  margin: 0 14px;
-  padding: 14px 16px;
-  border-radius: 18px;
-  background: var(--card);
-}
-
-#guide dl {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-}
-
-#guide dt {
-  font-weight: 600;
-}
-
-#guide dd,
-#advice {
-  color: var(--label-2);
-}
-
-#advice {
-  margin-top: 12px;
-}
-
-#advice li:first-child {
-  color: var(--warning);
-}
-
 .chart {
   position: relative;
   display: grid;
-  flex: 1 1 300px;
+  flex: 1 0 230px;
   place-items: center;
   min-height: 230px;
   container-type: size;
@@ -506,14 +390,6 @@ main {
   fill: none;
   stroke: currentcolor;
   stroke-linecap: round;
-}
-
-.track {
-  color: #2a262a;
-}
-
-.used {
-  color: var(--accent-text);
 }
 
 .segment {
@@ -581,8 +457,7 @@ main {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  justify-content: end;
-  padding: 12px 20px;
+  padding: 0 20px 12px;
 }
 
 #scan-status {
@@ -593,12 +468,6 @@ main {
 
 #progress {
   width: 100%;
-}
-
-#page-overview:not([data-state="scanning"]) :is(#progress, #stop),
-#page-overview:not([data-state="done"]) :is(#save-case, #resume),
-#page-overview[data-state="scanning"] :is(#create-image, #quick-scan, #deep-scan, #show-files) {
-  display: none;
 }
 
 .map {
@@ -631,8 +500,7 @@ main {
 }
 
 .extensions {
-  flex: 1 1 150px;
-  min-height: 96px;
+  flex: none;
   margin: 0 14px 14px;
   padding: 0 8px 8px;
   border-radius: 14px;
@@ -948,28 +816,6 @@ tr > :last-child {
   color: var(--warning);
 }
 
-#last-case-row {
-  display: flex;
-  align-items: center;
-}
-
-#forget-case {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  background: none;
-  color: var(--label-2);
-}
-
-#forget-case svg {
-  width: 9px;
-  height: 9px;
-  stroke: currentcolor;
-}
-
 #notice.news {
   background: var(--selected);
   color: var(--label);
@@ -1013,26 +859,48 @@ tr > :last-child {
   margin-top: 20px;
 }
 
-/* Snapshots: one question at a time */
+/* Steps */
 
-#wizard-steps {
+#steps {
   display: flex;
-  flex: none;
-  gap: 8px;
-  padding: 0 20px 14px;
-
+  align-items: center;
+  margin: 0;
+  padding: 0;
   counter-reset: step;
 }
 
-#wizard-steps li {
+#steps li {
   display: flex;
   align-items: center;
-  gap: 8px;
+}
+
+#steps li:not(:first-child)::before {
+  width: 18px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--control);
+  content: "";
+}
+
+#steps button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 8px;
+  background: none;
   color: var(--label-2);
   counter-increment: step;
 }
 
-#wizard-steps li::before {
+#steps button:hover:enabled {
+  background: var(--hover);
+}
+
+#steps button:disabled {
+  opacity: 0.7;
+}
+
+#steps button::before {
   display: grid;
   place-items: center;
   width: 22px;
@@ -1045,252 +913,158 @@ tr > :last-child {
   transition: background-color 0.25s;
 }
 
-#wizard-steps li:not(:last-child)::after {
-  width: 44px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--control);
-  content: "";
-  transition: background-color 0.25s;
-}
-
-#wizard-steps [aria-current] {
+#steps [aria-current] {
+  opacity: 1;
   color: var(--label);
   font-weight: 600;
 }
 
-#wizard-steps :is([aria-current], .done)::before,
-#wizard-steps .done::after {
+#steps :is([aria-current], .done)::before {
   background: var(--accent);
   color: var(--on-accent);
 }
 
-#wizard-steps .done::before {
+#steps .done::before {
   content: "✓" / "Done";
 }
 
-.wizard {
-  display: grid;
-  flex: 1;
-  min-height: 0;
-  padding: 24px 20px;
+main > footer {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--line);
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+#next {
+  min-width: 120px;
+  margin-left: auto;
+}
+
+h1:focus {
+  outline: none;
+}
+
+/* Questions */
+
+.question {
+  padding: 8px 20px 24px;
   overflow-y: auto;
 }
 
-.wizard-step {
-  width: 100%;
-  max-width: 860px;
+.answer {
+  width: min(760px, 100%);
   margin: auto;
+}
+
+.answer h1 {
   text-align: center;
-  animation: step 0.3s var(--ease);
 }
 
-@keyframes step {
-  from {
-    opacity: 0;
-    transform: translateX(24px);
-  }
+.answer > p {
+  margin-top: 4px;
+  color: var(--label-2);
+  text-align: center;
 }
 
-.wizard-step h2 {
-  font:
-    600 22px/28px "Segoe UI Variable Display",
-    "Segoe UI",
-    sans-serif;
-}
-
-.wizard-help,
-#wizard-date-age,
-#wizard-empty p {
+.answer h2 {
+  margin: 20px 4px 8px;
   color: var(--label-2);
 }
 
-.wizard-help {
-  margin-top: 4px;
-}
-
-#wizard-drives {
+.cards {
   display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 8px;
-  max-width: 440px;
-  margin: 22px auto 0;
 }
 
-.drive-card {
+#methods {
+  margin-top: 22px;
+}
+
+#methods:has(> :nth-child(3):last-child) {
+  grid-template-columns: 1fr;
+}
+
+.card {
   display: flex;
   position: relative;
   align-items: center;
   gap: 14px;
   padding: 12px 16px;
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--card);
-  text-align: left;
   transition: background-color 0.15s;
 }
 
-.drive-card .icon {
+label.card:hover {
+  background: var(--raised);
+}
+
+.card .icon {
   width: 26px;
   height: 26px;
   color: var(--accent-text);
 }
 
-.drive-card strong {
+.card strong {
   display: block;
+  color: var(--label);
   font-weight: 600;
 }
 
-.drive-card span {
+.card span {
   color: var(--label-2);
 }
 
-.drive-card strong {
-  color: var(--label);
-}
-
-.drive-card:has(:checked) {
+.card:has(:checked) {
   background: var(--selected);
   box-shadow: inset 0 0 0 1px rgb(245 169 200 / 45%);
 }
 
-.drive-card:has(:disabled) {
+.card:has(input:disabled) :is(.icon, strong) {
   opacity: 0.5;
 }
 
-.drive-card:has(:focus-visible) {
+.card:has(input:focus-visible) {
   outline: 2px solid var(--accent-text);
   outline-offset: 2px;
 }
 
-:is(.drive-card, .point) input {
+.card input {
   position: absolute;
   opacity: 0;
 }
 
-#wizard-empty {
-  max-width: 440px;
-  margin: 18px auto 0;
+.folder {
+  margin-top: 22px;
 }
 
-#wizard-chosen {
-  margin-top: 34px;
+.folder strong {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
-#wizard-date-chosen {
-  display: block;
-  font-size: 17px;
-  font-weight: 600;
-}
-
-/* The bar goes from the oldest state to today; its bright part is what gets compared. */
-#timeline {
-  position: relative;
-  height: 4px;
-  margin: 40px 44px 64px;
-  border-radius: 2px;
-  background: var(--control);
-}
-
-#timeline-range {
-  position: absolute;
-  inset: 0 0 0 100%;
-  border-radius: 2px;
-  background: var(--accent);
-  transition: left 0.3s var(--ease);
-}
-
-.point {
-  display: grid;
-  position: absolute;
-  top: 2px;
-  place-items: center;
-  width: 20px;
-  height: 32px;
-  transform: translate(-50%, -50%);
-}
-
-.point.today {
-  left: 100%;
-}
-
-.dot {
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--content);
-  border-radius: 50%;
-  background: #a89fa4;
-  transition:
-    background-color 0.15s,
-    transform 0.2s var(--ease);
-}
-
-.today .dot {
-  background: var(--accent);
-}
-
-label.point:hover .dot {
-  background: #fff;
-  transform: scale(1.3);
-}
-
-.point :checked + .dot {
-  background: #fff;
-  box-shadow: 0 0 0 4px var(--accent);
-  transform: scale(1.3);
-}
-
-.point :focus-visible + .dot {
-  outline: 2px solid var(--accent-text);
-  outline-offset: 5px;
-}
-
-.point-date {
-  position: absolute;
-  top: 34px;
-  color: var(--label-2);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.point:has(:checked) .point-date {
-  color: var(--label);
-}
-
-#wizard-progress {
-  width: min(360px, 100%);
-  margin-top: 26px;
-}
-
-#page-snapshots:not(.comparing) #wizard-progress {
-  display: none;
-}
-
-#wizard-figures {
-  display: flex;
-  justify-content: center;
-  gap: 48px;
-  margin-top: 28px;
-  font-variant-numeric: tabular-nums;
-}
-
-#wizard-figures dt {
+.answer ul {
+  margin-top: 20px;
+  padding: 0 4px;
   color: var(--label-2);
 }
 
-#wizard-figures dd {
-  font-size: 20px;
-  font-weight: 600;
+.answer li + li {
+  margin-top: 4px;
 }
 
-.wizard-buttons {
-  display: flex;
-  flex: none;
-  justify-content: end;
-  gap: 8px;
-  padding: 12px 20px;
-}
-
-#wizard-back {
-  margin-right: auto;
+#advice li:first-child,
+.answer > #destination-problem {
+  color: var(--warning);
 }
 
 #gaps {
@@ -1316,9 +1090,9 @@ label.point:hover .dot {
 }
 
 #evidence-check {
-  margin: 0 20px 14px;
-  padding: 9px 12px;
-  border-radius: 9px;
+  margin: 16px 0 0;
+  padding: 12px 16px;
+  border-radius: 14px;
   background: var(--raised);
   overflow-wrap: anywhere;
   user-select: text;
@@ -1468,7 +1242,7 @@ label.point:hover .dot {
 #notice,
 #work,
 #evidence-check,
-[data-state="scanning"] :is(#stats, .map, .extensions) {
+#stats {
   animation: appear 0.28s var(--ease);
 }
 
@@ -1497,7 +1271,7 @@ input[type="search"],
     transform 0.1s;
 }
 
-button:active:enabled:not(.row, .link, .inspector-preview, .table-head button) {
+button:active:enabled:not(.link, .inspector-preview, .table-head button) {
   transform: scale(0.96);
 }
 
@@ -1509,14 +1283,6 @@ button:active:enabled:not(.row, .link, .inspector-preview, .table-head button) {
   transition: transform 0.2s var(--ease);
 }
 
-#refresh:active .icon {
-  transform: rotate(180deg);
-}
-
-#refresh .icon {
-  transition: transform 0.3s;
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::backdrop {
@@ -1525,16 +1291,16 @@ button:active:enabled:not(.row, .link, .inspector-preview, .table-head button) {
   }
 }
 
-/* Room for the figures beside the ring; the actions close the page, as in Snapshots. */
+/* Room for the figures beside the ring. */
 
 @media (width >= 1100px) {
-  #page-overview:not([data-state="idle"], [hidden]) {
+  #page-scan:not([hidden]) {
     display: grid;
     grid-template:
       "header header" auto
+      "status status" auto
       "chart extensions" minmax(0, 1fr)
-      "map map" auto
-      "actions actions" auto / minmax(0, 1fr) 430px;
+      "map map" auto / minmax(0, 1fr) 430px;
 
     header {
       grid-area: header;
@@ -1560,12 +1326,12 @@ button:active:enabled:not(.row, .link, .inspector-preview, .table-head button) {
 
     .map {
       grid-area: map;
-      margin-bottom: 0;
+      margin-bottom: 14px;
       border-radius: 18px;
     }
 
     .scan-bar {
-      grid-area: actions;
+      grid-area: status;
     }
   }
 }
@@ -1615,7 +1381,6 @@ button:active:enabled:not(.row, .link, .inspector-preview, .table-head button) {
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   :root {
-    --sidebar: #131114;
     --line: rgb(255 255 255 / 30%);
     --label-2: #c8c8ce;
   }

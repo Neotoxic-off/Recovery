@@ -36,76 +36,33 @@
       <symbol id="icon-files" viewBox="0 0 20 20">
         <path d="M3 5h.1M7 5h10M3 10h.1M7 10h10M3 15h.1M7 15h10" />
       </symbol>
-      <symbol id="icon-recovered" viewBox="0 0 20 20">
-        <path
-          d="M10 3v8M6.5 8l3.5 3.5L13.5 8M3 13v2.5A1.5 1.5 0 0 0 4.5 17h11a1.5 1.5 0 0 0 1.5-1.5V13"
-        />
-      </symbol>
       <symbol id="icon-minimize" viewBox="0 0 10 10"><path d="M0 5.5h10" /></symbol>
       <symbol id="icon-maximize" viewBox="0 0 10 10"><path d="M.5.5h9v9h-9z" /></symbol>
       <symbol id="icon-close" viewBox="0 0 10 10"><path d="m0 0 10 10M10 0 0 10" /></symbol>
     </svg>
 
-    <nav id="sidebar" aria-label="Pages and drives">
-      <div class="brand" data-tauri-drag-region><img src="/src/logo.svg" alt="" />Recovery</div>
-      <button id="nav-overview" class="row" type="button">
-        <svg class="icon" aria-hidden="true"><use href="#icon-overview" /></svg
-        ><span class="row-text">Overview</span>
-      </button>
-      <button id="nav-files" class="row" type="button">
-        <svg class="icon" aria-hidden="true"><use href="#icon-files" /></svg
-        ><span class="row-text">Files</span><span id="nav-files-count"></span>
-      </button>
-      <button id="nav-recovered" class="row" type="button">
-        <svg class="icon" aria-hidden="true"><use href="#icon-recovered" /></svg
-        ><span class="row-text">Recovered</span>
-      </button>
-      <button id="nav-snapshots" class="row" type="button">
-        <svg class="icon" aria-hidden="true"><use href="#icon-snapshot" /></svg
-        ><span class="row-text">Snapshots</span>
-      </button>
-      <div class="section-title">
-        <h2 id="drives-title">Drives</h2>
-        <button id="refresh" type="button" aria-label="Refresh drives" title="Refresh drives">
-          <svg class="icon" aria-hidden="true"><use href="#icon-refresh" /></svg>
-        </button>
-      </div>
-      <ul id="drives" aria-labelledby="drives-title"></ul>
-      <button id="open-image" class="row" type="button">
-        <svg class="icon" aria-hidden="true"><use href="#icon-image" /></svg
-        ><span class="row-text">Open Disk Image…</span>
-      </button>
-      <button id="open-case" class="row" type="button">
-        <svg class="icon" aria-hidden="true"><use href="#icon-case" /></svg
-        ><span class="row-text">Open Saved Scan…</span>
-      </button>
-      <div id="last-case-row" hidden>
-        <button id="last-case" class="row" type="button">
-          <svg class="icon" aria-hidden="true"><use href="#icon-refresh" /></svg
-          ><span class="row-text">Reopen Last Scan</span>
-        </button>
-        <button
-          id="forget-case"
-          type="button"
-          aria-label="Forget last scan"
-          title="Forget last scan"
-        >
-          <svg aria-hidden="true"><use href="#icon-close" /></svg>
-        </button>
-      </div>
-    </nav>
-
     <main>
       <div class="titlebar" data-tauri-drag-region>
-        <button id="minimize" type="button" aria-label="Minimize">
-          <svg aria-hidden="true"><use href="#icon-minimize" /></svg>
-        </button>
-        <button id="maximize" type="button" aria-label="Maximize">
-          <svg aria-hidden="true"><use href="#icon-maximize" /></svg>
-        </button>
-        <button id="close" type="button" aria-label="Close">
-          <svg aria-hidden="true"><use href="#icon-close" /></svg>
-        </button>
+        <div class="brand" data-tauri-drag-region><img src="/src/logo.svg" alt="" />Recovery</div>
+        <ol id="steps" aria-label="Steps" data-tauri-drag-region>
+          <li><button id="step-source" type="button">Source</button></li>
+          <li><button id="step-method" type="button">Method</button></li>
+          <li><button id="step-scan" type="button">Scan</button></li>
+          <li><button id="step-files" type="button">Files</button></li>
+          <li><button id="step-destination" type="button">Destination</button></li>
+          <li><button id="step-result" type="button">Result</button></li>
+        </ol>
+        <div class="window-buttons">
+          <button id="minimize" type="button" aria-label="Minimize">
+            <svg aria-hidden="true"><use href="#icon-minimize" /></svg>
+          </button>
+          <button id="maximize" type="button" aria-label="Maximize">
+            <svg aria-hidden="true"><use href="#icon-maximize" /></svg>
+          </button>
+          <button id="close" type="button" aria-label="Close">
+            <svg aria-hidden="true"><use href="#icon-close" /></svg>
+          </button>
+        </div>
       </div>
       <p id="notice" role="alert" hidden><span id="notice-text"></span></p>
       <div id="work" hidden>
@@ -113,10 +70,36 @@
         <button id="stop-work" type="button">Stop</button>
       </div>
 
-      <section id="page-overview" class="page" data-state="idle" aria-labelledby="source-name">
+      <section id="page-source" class="page question" aria-labelledby="source-title">
+        <div class="answer">
+          <h1 id="source-title" tabindex="-1">Where were the files?</h1>
+          <p>Recovery only reads the drive you choose. It never writes to it.</p>
+          <div id="evidence-check" role="status" hidden></div>
+          <div role="radiogroup" aria-labelledby="source-title">
+            <h2>Drives</h2>
+            <p id="no-drive" hidden>
+              No drives found. Connect the drive or card, then choose Refresh Drives.
+            </p>
+            <div id="drives" class="cards"></div>
+            <h2>Something Else</h2>
+            <div id="other-sources" class="cards"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-method" class="page question" aria-labelledby="method-title" hidden>
+        <div class="answer">
+          <h1 id="method-title" tabindex="-1"></h1>
+          <p id="method-help"></p>
+          <div id="methods" class="cards" role="radiogroup" aria-labelledby="method-title"></div>
+          <ul id="advice"></ul>
+        </div>
+      </section>
+
+      <section id="page-scan" class="page" aria-labelledby="source-name" hidden>
         <header>
           <div class="page-title">
-            <h1 id="source-name">Recovery</h1>
+            <h1 id="source-name" tabindex="-1"></h1>
             <p id="source-details"></p>
           </div>
           <dl id="stats">
@@ -138,6 +121,11 @@
             </div>
           </dl>
         </header>
+        <div class="scan-bar">
+          <p id="scan-status"></p>
+          <progress id="progress" aria-label="Scan progress"></progress>
+          <p id="scan-announcement" class="unseen" role="status"></p>
+        </div>
         <div class="chart">
           <svg
             id="sunburst"
@@ -151,48 +139,6 @@
             <p id="detail-files"></p>
             <p id="detail-share"></p>
           </div>
-        </div>
-        <div id="guide">
-          <dl>
-            <div>
-              <dt>Quick Scan</dt>
-              <dd>For recently deleted files. Minutes at most.</dd>
-            </div>
-            <div>
-              <dt>Deep Scan</dt>
-              <dd>For a formatted card, or when Quick Scan finds nothing. Can take hours.</dd>
-            </div>
-          </dl>
-          <ul id="advice"></ul>
-        </div>
-        <div class="scan-bar">
-          <progress id="progress" aria-label="Scan progress"></progress>
-          <p id="scan-status">Looking for drives</p>
-          <p id="scan-announcement" class="unseen" role="status"></p>
-          <button id="stop" type="button">Stop</button>
-          <button
-            id="create-image"
-            type="button"
-            title="Copies the whole drive to a file, then scans the copy. Best for a failing drive or as evidence."
-          >
-            Create Image…</button
-          ><button id="save-case" type="button">Save Scan…</button
-          ><button id="resume" type="button">Resume</button
-          ><button
-            id="deep-scan"
-            type="button"
-            title="Also searches all free space. Can take hours on a large drive."
-          >
-            Deep Scan
-          </button>
-          <button
-            id="quick-scan"
-            class="primary"
-            type="button"
-            title="Lists the deleted files the drive still remembers. Takes minutes at most."
-          >
-            Quick Scan</button
-          ><button id="show-files" type="button" hidden>Show Files</button>
         </div>
         <div class="map">
           <canvas
@@ -224,7 +170,7 @@
         <div class="split-main">
           <header>
             <div class="page-title">
-              <h1 id="files-title">Files</h1>
+              <h1 id="files-title" tabindex="-1">Which files do you want back?</h1>
               <p id="files-summary" role="status"></p>
             </div>
             <button id="select-all" type="button">Select All</button
@@ -235,7 +181,6 @@
             >
               Verify
             </button>
-            <button id="recover" class="primary" type="button">Recover…</button>
           </header>
           <form id="filters">
             <fieldset class="segmented" aria-label="Type">
@@ -296,95 +241,63 @@
         <aside id="file-inspector" class="inspector" aria-label="File details"></aside>
       </section>
 
-      <section id="page-snapshots" class="page" aria-labelledby="snapshots-title" hidden>
-        <header>
-          <div class="page-title">
-            <h1 id="snapshots-title">Snapshots</h1>
-            <p>Find photos and videos deleted since an earlier state of a drive</p>
+      <section
+        id="page-destination"
+        class="page question"
+        aria-labelledby="destination-title"
+        hidden
+      >
+        <div class="answer">
+          <h1 id="destination-title" tabindex="-1">Where should they go?</h1>
+          <p id="destination-help"></p>
+          <div class="card folder">
+            <svg class="icon" aria-hidden="true"><use href="#icon-case" /></svg>
+            <strong id="destination-folder" role="status"></strong>
+            <button id="choose-folder" type="button">Change…</button>
           </div>
-        </header>
-        <ol id="wizard-steps" aria-label="Steps">
-          <li id="step-drive">Drive</li>
-          <li id="step-date">Date</li>
-          <li id="step-results">Results</li>
-        </ol>
-
-        <div class="wizard">
-          <section id="wizard-drive" class="wizard-step" aria-labelledby="wizard-drive-title">
-            <h2 id="wizard-drive-title">Which drive were the files on?</h2>
-            <div id="wizard-drives" role="radiogroup" aria-labelledby="wizard-drive-title"></div>
-            <div id="wizard-empty" hidden>
-              <strong id="wizard-empty-title"></strong>
-              <p id="wizard-empty-help">
-                Windows only keeps earlier states of a drive when System Protection is on for it. A
-                quick or deep scan works without them.
-              </p>
-            </div>
-          </section>
-
-          <section id="wizard-date" class="wizard-step" aria-labelledby="wizard-date-title" hidden>
-            <h2 id="wizard-date-title">When were the files still there?</h2>
-            <p class="wizard-help">
-              Choose a date before you deleted them. An older date finds more.
-            </p>
-            <div id="wizard-chosen" aria-live="polite">
-              <strong id="wizard-date-chosen"></strong>
-              <span id="wizard-date-age"></span>
-            </div>
-            <div id="timeline">
-              <div id="timeline-range"></div>
-              <div id="timeline-points" role="radiogroup" aria-labelledby="wizard-date-title"></div>
-              <span class="point today"
-                ><span class="dot"></span><span class="point-date">Today</span></span
-              >
-            </div>
-          </section>
-
-          <section id="wizard-results" class="wizard-step" aria-labelledby="wizard-status" hidden>
-            <h2 id="wizard-status"></h2>
-            <p id="wizard-status-details" class="wizard-help" role="status"></p>
-            <progress id="wizard-progress" aria-labelledby="wizard-status"></progress>
-            <dl id="wizard-figures" hidden>
-              <div>
-                <dt>Photos</dt>
-                <dd id="wizard-photos"></dd>
-              </div>
-              <div>
-                <dt>Videos</dt>
-                <dd id="wizard-videos"></dd>
-              </div>
-              <div>
-                <dt>Size</dt>
-                <dd id="wizard-size"></dd>
-              </div>
-            </dl>
-          </section>
+          <p id="destination-problem" role="alert" hidden></p>
+          <ul>
+            <li>Choose another drive than the one the files were on.</li>
+            <li>The original folders are kept, and no existing file is replaced.</li>
+            <li>A signed report with the SHA-256 digest of each file is saved with them.</li>
+          </ul>
         </div>
-
-        <footer class="wizard-buttons">
-          <button id="wizard-back" type="button">Back</button>
-          <button id="wizard-stop" type="button">Stop</button>
-          <button id="wizard-next" class="primary" type="button">Continue</button>
-        </footer>
       </section>
 
-      <section id="page-recovered" class="page split" aria-labelledby="recovered-title" hidden>
+      <section id="page-result" class="page split" aria-labelledby="recovered-title" hidden>
         <div class="split-main">
           <header>
             <div class="page-title">
-              <h1 id="recovered-title">Recovered</h1>
+              <h1 id="recovered-title" tabindex="-1">Your files are saved</h1>
               <p id="recovered-summary"></p>
             </div>
-            <button id="check-evidence" type="button">Check Evidence…</button>
           </header>
-          <div id="evidence-check" role="status" hidden></div>
           <div id="recoveries"></div>
-          <p id="recovered-empty" class="empty">
-            Files you recover appear here with their SHA-256 digest and origin.
-          </p>
         </div>
         <aside id="recovered-inspector" class="inspector" aria-label="File details"></aside>
       </section>
+
+      <footer>
+        <button id="back" type="button">Back</button>
+        <div class="actions" data-step="source">
+          <button id="refresh" type="button">Refresh Drives</button>
+          <button id="check-evidence" type="button">Check Evidence…</button>
+          <button id="forget-case" type="button" hidden>Forget Last Scan</button>
+        </div>
+        <div class="actions" data-step="scan">
+          <button id="stop" type="button">Stop</button>
+          <button id="save-case" type="button">Save Scan…</button>
+          <button id="resume" type="button">Resume</button>
+          <button
+            id="deep-scan"
+            type="button"
+            title="Also searches all free space. Can take hours on a large drive."
+          >
+            Deep Scan
+          </button>
+        </div>
+        <button id="next" class="primary" type="button">Continue</button>
+      </footer>
     </main>
 
     <dialog id="ask" aria-labelledby="ask-title" aria-describedby="ask-text">

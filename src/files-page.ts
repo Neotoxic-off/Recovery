@@ -17,7 +17,7 @@ import { count, describeGap, extensionOf, formatSize } from "./text";
 const REBUILDABLE: ReadonlySet<string> = new Set(["mp4", "mov", "m4v", "qt", "3gp", "insv"]);
 
 export interface FilesPageEvents {
-  readonly onRecover: (files: readonly FoundFile[]) => Promise<void>;
+  readonly onSelection: () => void;
   readonly onRepair: (file: FoundFile) => Promise<void>;
   readonly onVerify: (files: readonly FoundFile[]) => Promise<void>;
 }
@@ -30,7 +30,6 @@ export class FilesPage {
   private readonly search = byId("search", HTMLInputElement);
   private readonly extensions = byId("extension", HTMLSelectElement);
   private readonly selectAll = byId("select-all", HTMLButtonElement);
-  private readonly recover = byId("recover", HTMLButtonElement);
   private readonly repair = actionButton("Repair Video…", async () => {
     if (this.current !== null) await this.events.onRepair(this.current);
   });
@@ -78,7 +77,6 @@ export class FilesPage {
     onClick(this.selectAll, () => {
       this.select(this.visible, !this.areAllSelected());
     });
-    onClick(this.recover, () => events.onRecover(this.chosen()));
     onClick(this.verify, () => events.onVerify(this.toVerify()));
     document.addEventListener("keydown", (event) => {
       this.onKey(event);
@@ -171,9 +169,10 @@ export class FilesPage {
     }
     this.table.render();
     this.showSelection();
+    this.events.onSelection();
   }
 
-  private chosen(): FoundFile[] {
+  chosen(): FoundFile[] {
     return this.files.filter((file) => this.selected.has(file.id));
   }
 
@@ -210,8 +209,6 @@ export class FilesPage {
     );
     this.selectAll.textContent = this.areAllSelected() ? "Deselect All" : "Select All";
     this.selectAll.disabled = this.visible.length === 0;
-    this.recover.disabled = this.isBusy || chosen.length === 0;
-    this.recover.title = chosen.length === 0 ? "Select the files to recover first." : "";
     this.repair.disabled = this.isBusy;
     this.verify.disabled = this.isBusy || this.toVerify().length === 0;
   }

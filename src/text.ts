@@ -93,6 +93,17 @@ export function explainCondition({ flaw, verdict }: FoundFile): string {
   }
 }
 
+const relativeFormat = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+const DAY = 86_400_000;
+
+/** `3 days ago`, `2 months ago`. */
+export function formatAge(time: number, now: number): string {
+  const days = Math.floor((now - time) / DAY);
+  if (days < 60) return relativeFormat.format(-days, "day");
+  if (days < 730) return relativeFormat.format(-Math.floor(days / 30.44), "month");
+  return relativeFormat.format(-Math.floor(days / 365.25), "year");
+}
+
 export const formatDate = (milliseconds: number): string => dateFormat.format(milliseconds);
 export const formatDay = (milliseconds: number): string => dayFormat.format(milliseconds);
 export const formatNumber = (value: number): string => numberFormat.format(value);

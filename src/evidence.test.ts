@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EvidenceCheck } from "./backend";
-import { describeCheck } from "./recovered-page";
+import { describeCheck } from "./evidence";
 
 const CHECK: EvidenceCheck = {
   signer: "thisComputer",

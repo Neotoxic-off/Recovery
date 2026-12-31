@@ -268,7 +268,7 @@ const ERROR_MESSAGES: Readonly<Record<string, string>> = {
     "This saved scan is of another drive, or the drive was formatted since. Nothing was opened.",
   diskFull: "The destination drive is full. Free up space or choose another drive.",
   remoteImage:
-    "This saved scan points to a disk image on another computer, so it was not opened. Open the image itself with Open Disk Image if you trust it.",
+    "This saved scan points to a disk image on another computer, so it was not opened. Open the image itself with Disk Image if you trust it.",
   sameDrive:
     "That folder is on the drive you scanned. Saving there could erase the files you want back, so choose another drive.",
 };

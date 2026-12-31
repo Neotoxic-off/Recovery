@@ -10,8 +10,6 @@ export interface Ring {
 const KIND_RING: Ring = { radius: 74, width: 14 };
 const EXTENSION_RING: Ring = { radius: 106, width: 26 };
 const CONDITION_RING: Ring = { radius: 141, width: 14 };
-/** How full a drive is, before a scan. */
-const USAGE_RING: Ring = { radius: 130, width: 22 };
 /** Space between neighbours. */
 const GAP = 3;
 /** Small shares keep most of their length. */
@@ -100,15 +98,6 @@ export class Sunburst {
       shape.path.style.color = segment.color;
       shape.path.style.setProperty("--strength", String(segment.opacity));
     }
-    this.start();
-  }
-
-  /** Before a scan: how full the drive is. */
-  showUsage(used: number): void {
-    this.keep(new Set(["track", "used"]));
-    const track = this.place("track", USAGE_RING, "track", { start: 0, end: 1 });
-    track.current = track.to;
-    this.place("used", USAGE_RING, "used", { start: 0, end: used });
     this.start();
   }
 
