@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Recovery</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <svg class="symbols" aria-hidden="true">
+      <symbol id="icon-drive" viewBox="0 0 20 20">
+        <path
+          d="M5.2 4h9.6l2.7 7.2v3.3A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5v-3.3zM2.5 11.2h15M14 13.6h.6"
+        />
+      </symbol>
+      <symbol id="icon-image" viewBox="0 0 20 20">
+        <path
+          d="M11.5 2.5H6A1.5 1.5 0 0 0 4.5 4v12A1.5 1.5 0 0 0 6 17.5h8a1.5 1.5 0 0 0 1.5-1.5V6.5zM11.5 2.5v4h4"
+        />
+      </symbol>
+      <symbol id="icon-case" viewBox="0 0 20 20">
+        <path
+          d="M2.5 6A1.5 1.5 0 0 1 4 4.5h3.5l1.5 2h7A1.5 1.5 0 0 1 17.5 8v6.5A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z"
+        />
+      </symbol>
+      <symbol id="icon-snapshot" viewBox="0 0 20 20">
+        <circle cx="10" cy="10" r="7.5" />
+        <path d="M10 5.5V10l3 2" />
+      </symbol>
+      <symbol id="icon-refresh" viewBox="0 0 20 20">
+        <path d="M16 10a6 6 0 1 1-1.8-4.3L16 7.5M16 3.5v4h-4" />
+      </symbol>
+      <symbol id="icon-overview" viewBox="0 0 20 20">
+        <path d="M10 3a7 7 0 1 0 7 7h-7zM13 2.8A7 7 0 0 1 17.2 7H13z" />
+      </symbol>
+      <symbol id="icon-files" viewBox="0 0 20 20">
+        <path d="M3 5h.1M7 5h10M3 10h.1M7 10h10M3 15h.1M7 15h10" />
+      </symbol>
+      <symbol id="icon-recovered" viewBox="0 0 20 20">
+        <path
+          d="M10 3v8M6.5 8l3.5 3.5L13.5 8M3 13v2.5A1.5 1.5 0 0 0 4.5 17h11a1.5 1.5 0 0 0 1.5-1.5V13"
+        />
+      </symbol>
+      <symbol id="icon-minimize" viewBox="0 0 10 10"><path d="M0 5.5h10" /></symbol>
+      <symbol id="icon-maximize" viewBox="0 0 10 10"><path d="M.5.5h9v9h-9z" /></symbol>
+      <symbol id="icon-close" viewBox="0 0 10 10"><path d="m0 0 10 10M10 0 0 10" /></symbol>
+    </svg>
+
+    <nav id="sidebar" aria-label="Pages and drives">
+      <div class="brand" data-tauri-drag-region><img src="/src/logo.svg" alt="" />Recovery</div>
+      <button id="nav-overview" class="row" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#icon-overview" /></svg
+        ><span class="row-text">Overview</span>
+      </button>
+      <button id="nav-files" class="row" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#icon-files" /></svg
+        ><span class="row-text">Files</span><span id="nav-files-count"></span>
+      </button>
+      <button id="nav-recovered" class="row" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#icon-recovered" /></svg
+        ><span class="row-text">Recovered</span>
+      </button>
+      <button id="nav-snapshots" class="row" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#icon-snapshot" /></svg
+        ><span class="row-text">Snapshots</span>
+      </button>
+      <div class="section-title">
+        <h2 id="drives-title">Drives</h2>
+        <button id="refresh" type="button" aria-label="Refresh drives" title="Refresh drives">
+          <svg class="icon" aria-hidden="true"><use href="#icon-refresh" /></svg>
+        </button>
+      </div>
+      <ul id="drives" aria-labelledby="drives-title"></ul>
+      <button id="open-image" class="row" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#icon-image" /></svg
+        ><span class="row-text">Open Disk Image…</span>
+      </button>
+      <button id="open-case" class="row" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#icon-case" /></svg
+        ><span class="row-text">Open Saved Scan…</span></button
+      ><button id="last-case" class="row" type="button" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#icon-refresh" /></svg
+        ><span class="row-text">Reopen Last Scan</span>
+      </button>
+    </nav>
+
+    <main>
+      <div class="titlebar" data-tauri-drag-region>
+        <button id="minimize" type="button" aria-label="Minimize">
+          <svg aria-hidden="true"><use href="#icon-minimize" /></svg>
+        </button>
+        <button id="maximize" type="button" aria-label="Maximize">
+          <svg aria-hidden="true"><use href="#icon-maximize" /></svg>
+        </button>
+        <button id="close" type="button" aria-label="Close">
+          <svg aria-hidden="true"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <p id="notice" role="alert" hidden><span id="notice-text"></span></p>
+      <div id="work" hidden>
+        <p id="work-status" role="status"></p>
+        <button id="stop-work" type="button">Stop</button>
+      </div>
+
+      <section id="page-overview" class="page" data-state="idle" aria-labelledby="source-name">
+        <header>
+          <div class="page-title">
+            <h1 id="source-name">Recovery</h1>
+            <p id="source-details"></p>
+          </div>
+          <dl id="stats">
+            <div>
+              <dt>Size</dt>
+              <dd id="stat-size"></dd>
+            </div>
+            <div>
+              <dt>Good</dt>
+              <dd id="stat-good"></dd>
+            </div>
+            <div>
+              <dt>Damaged</dt>
+              <dd id="stat-partial"></dd>
+            </div>
+            <div>
+              <dt>Lost</dt>
+              <dd id="stat-lost"></dd>
+            </div>
+          </dl>
+        </header>
+        <div class="chart">
+          <svg
+            id="sunburst"
+            viewBox="-154 -154 308 308"
+            role="img"
+            aria-label="Files found by type, extension and condition. The table below has the same figures."
+          ></svg>
+          <p class="center"><strong id="center-value"></strong><span id="center-label"></span></p>
+          <div id="detail" hidden>
+            <p id="detail-label"></p>
+            <p id="detail-files"></p>
+            <p id="detail-share"></p>
+          </div>
+        </div>
+        <div class="scan-bar">
+          <progress id="progress" aria-label="Scan progress"></progress>
+          <p id="scan-status" role="status">Looking for drives</p>
+          <button id="stop" type="button">Stop</button>
+          <button
+            id="create-image"
+            type="button"
+            title="Copies the whole drive to a file, then scans the copy. Best for a failing drive or as evidence."
+          >
+            Create Image…</button
+          ><button id="save-case" type="button">Save Scan…</button
+          ><button id="resume" type="button">Resume</button
+          ><button
+            id="deep-scan"
+            type="button"
+            title="Also searches all free space. Can take hours on a large drive."
+          >
+            Deep Scan
+          </button>
+          <button
+            id="quick-scan"
+            class="primary"
+            type="button"
+            title="Lists the deleted files the drive still remembers. Takes minutes at most."
+          >
+            Quick Scan
+          </button>
+        </div>
+        <div class="map">
+          <canvas
+            id="disk-map"
+            role="img"
+            aria-label="Map of the disk: which blocks are in use, free, searched, or hold deleted photos and videos."
+          ></canvas>
+          <ul id="map-legend"></ul>
+        </div>
+        <div class="extensions">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Extension</th>
+                <th scope="col">Type</th>
+                <th scope="col">Files</th>
+                <th scope="col">Size</th>
+                <th scope="col">Good</th>
+                <th scope="col">Damaged</th>
+                <th scope="col">Lost</th>
+              </tr>
+            </thead>
+            <tbody id="extension-rows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="page-files" class="page split" aria-labelledby="files-title" hidden>
+        <div class="split-main">
+          <header>
+            <div class="page-title">
+              <h1 id="files-title">Files</h1>
+              <p id="files-summary" role="status"></p>
+            </div>
+            <button id="select-all" type="button">Select All</button
+            ><button
+              id="verify"
+              type="button"
+              title="Reads the selected files to the end, or all files shown when none is selected."
+            >
+              Verify
+            </button>
+            <button id="recover" class="primary" type="button">Recover…</button>
+          </header>
+          <form id="filters">
+            <fieldset class="segmented" aria-label="Type">
+              <label><input type="radio" name="kind" value="all" checked />All</label>
+              <label><input id="kind-image" type="radio" name="kind" value="image" />Photos</label>
+              <label><input id="kind-video" type="radio" name="kind" value="video" />Videos</label>
+            </fieldset>
+            <select name="condition" aria-label="Condition">
+              <option value="recoverable">Recoverable</option>
+              <option value="good">Good</option>
+              <option value="partial">Damaged</option>
+              <option value="lost">Lost</option>
+              <option value="all">Any Condition</option>
+            </select>
+            <select id="extension" aria-label="Extension">
+              <option value="">All Extensions</option>
+            </select>
+            <input
+              id="search"
+              type="search"
+              placeholder="Search"
+              aria-label="Search by name or folder"
+              spellcheck="false"
+            />
+          </form>
+          <details id="gaps" hidden>
+            <summary id="gaps-summary"></summary>
+            <p>
+              Cameras number their files, so these may be photos deleted without a trace. It is a
+              lead, not proof: cameras can skip numbers too.
+            </p>
+            <ul id="gaps-list"></ul>
+          </details>
+          <div class="table-head" role="row">
+            <span role="columnheader"><button id="sort-name" type="button">Name</button></span>
+            <span role="columnheader"
+              ><button id="sort-extension" type="button">Extension</button></span
+            >
+            <span role="columnheader"><button id="sort-size" type="button">Size</button></span>
+            <span role="columnheader"
+              ><button id="sort-condition" type="button">Condition</button></span
+            >
+            <span role="columnheader"
+              ><button id="sort-modified" type="button">Modified</button></span
+            >
+          </div>
+          <div id="file-table" role="table" aria-label="Files found" tabindex="0"></div>
+          <p id="files-empty" class="empty"></p>
+        </div>
+        <aside id="file-inspector" class="inspector" aria-label="File details"></aside>
+      </section>
+
+      <section id="page-snapshots" class="page" aria-labelledby="snapshots-title" hidden>
+        <header>
+          <div class="page-title">
+            <h1 id="snapshots-title">Snapshots</h1>
+            <p>Find photos and videos deleted since an earlier state of a drive</p>
+          </div>
+        </header>
+        <ol id="wizard-steps" aria-label="Steps">
+          <li id="step-drive">Drive</li>
+          <li id="step-date">Date</li>
+          <li id="step-results">Results</li>
+        </ol>
+
+        <div class="wizard">
+          <section id="wizard-drive" class="wizard-step" aria-labelledby="wizard-drive-title">
+            <h2 id="wizard-drive-title">Which drive were the files on?</h2>
+            <div id="wizard-drives" role="radiogroup" aria-labelledby="wizard-drive-title"></div>
+            <div id="wizard-empty" hidden>
+              <strong id="wizard-empty-title"></strong>
+              <p>
+                Windows only keeps earlier states of a drive when System Protection is on for it. A
+                quick or deep scan works without them.
+              </p>
+            </div>
+          </section>
+
+          <section id="wizard-date" class="wizard-step" aria-labelledby="wizard-date-title" hidden>
+            <h2 id="wizard-date-title">When were the files still there?</h2>
+            <p class="wizard-help">Finds what was deleted between this date and today.</p>
+            <div id="wizard-chosen" aria-live="polite">
+              <strong id="wizard-date-chosen"></strong>
+              <span id="wizard-date-age"></span>
+            </div>
+            <div id="timeline">
+              <div id="timeline-range"></div>
+              <div id="timeline-points" role="radiogroup" aria-labelledby="wizard-date-title"></div>
+              <span class="point today"
+                ><span class="dot"></span><span class="point-date">Today</span></span
+              >
+            </div>
+          </section>
+
+          <section id="wizard-results" class="wizard-step" aria-labelledby="wizard-status" hidden>
+            <h2 id="wizard-status"></h2>
+            <p id="wizard-status-details" class="wizard-help" role="status"></p>
+            <progress id="wizard-progress" aria-labelledby="wizard-status"></progress>
+            <dl id="wizard-figures" hidden>
+              <div>
+                <dt>Photos</dt>
+                <dd id="wizard-photos"></dd>
+              </div>
+              <div>
+                <dt>Videos</dt>
+                <dd id="wizard-videos"></dd>
+              </div>
+              <div>
+                <dt>Size</dt>
+                <dd id="wizard-size"></dd>
+              </div>
+            </dl>
+          </section>
+        </div>
+
+        <footer class="wizard-buttons">
+          <button id="wizard-back" type="button">Back</button>
+          <button id="wizard-stop" type="button">Stop</button>
+          <button id="wizard-next" class="primary" type="button">Continue</button>
+        </footer>
+      </section>
+
+      <section id="page-recovered" class="page split" aria-labelledby="recovered-title" hidden>
+        <div class="split-main">
+          <header>
+            <div class="page-title">
+              <h1 id="recovered-title">Recovered</h1>
+              <p id="recovered-summary"></p>
+            </div>
+            <button id="check-evidence" type="button">Check Evidence…</button>
+          </header>
+          <p id="evidence-check" role="status" hidden></p>
+          <div id="recoveries"></div>
+          <p id="recovered-empty" class="empty">
+            Files you recover appear here with their SHA-256 digest and origin.
+          </p>
+        </div>
+        <aside id="recovered-inspector" class="inspector" aria-label="File details"></aside>
+      </section>
+    </main>
+
+    <dialog id="quick-look">
+      <div id="quick-look-stage"></div>
+      <form method="dialog"><button>Done</button></form>
+    </dialog>
+  </body>
+</html>

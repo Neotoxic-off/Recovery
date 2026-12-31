@@ -1,0 +1,73 @@
+# Recovery
+
+Finds deleted photos and videos on a Windows drive. Rust engine, TypeScript interface (Tauri).
+
+## Use
+
+Run `recovery.exe`, pick a drive, and start a scan. Windows asks for administrator rights, which reading a raw drive requires. The app opens the scanned drive read-only and refuses to save files to it. It needs no installation; keep it on another drive too.
+
+- **Quick Scan** lists the deleted files the drive still remembers. Takes minutes at most.
+- **Deep Scan** also searches all free space. Takes as long as the disk needs to be read.
+
+A drive without a readable filesystem always gets a full search.
+
+| Page | Content |
+| --- | --- |
+| Overview | Live figures by type, extension and condition, and a map of the disk blocks. Never file contents |
+| Files | What a finished scan found: sort, filter, inspect, choose, recover |
+| Recovered | The recovered copies, with SHA-256, origin and report |
+
+| Shortcut | Action |
+| --- | --- |
+| Up / Down | Previous / next file |
+| Space | Select or deselect the file |
+| Shift+click | Select a range |
+| Ctrl+A | Select all files shown |
+| Ctrl+F | Search |
+
+## More tools
+
+- **Diagnosis**: selecting a drive samples its free space and says whether a deep scan is worth it. An estimate, not a promise.
+- **Create Image…**: copies a drive to a file, with a log of its unreadable places, then scans the copy. Best for a failing drive.
+- **Save Scan… / Resume**: a stopped deep scan goes on from where it was. The latest scan is also saved every minute. A saved scan is refused when the drive is another one or was formatted.
+- **Verify**: reads whole files. JPEG (except progressive) and PNG are fully checked; MP4 and MOV have the place of every frame checked, not the picture itself. Other formats have no full check.
+- **Missing numbers**: lists gaps in camera numbering, such as `IMG_0412 to IMG_0431`. A lead, not proof.
+- **Snapshots**: a short assistant (drive, date on a timeline, results) that lists photos and videos present in a Windows shadow copy and gone today.
+- **Repair Video…**: rebuilds an MP4 or MOV whose recording was cut, with a healthy video of the same camera. H.264 and HEVC, picture only, no sound.
+- **Previews**: a damaged photo is recovered with the smaller picture stored inside it, when that one is sound. **Open Disk Image** also reads the thumbnail caches of Windows (`thumbcache_*.db`).
+
+Date, camera and place come from the file itself and can be wrong or edited.
+
+## Evidence
+
+Each recovery saves `recovery-report.csv` next to the files: path, SHA-256, size, dates, condition, original folder, first sector, fragments, source and unreadable bytes. The digest covers the recovered copy, where sectors the disk could not read are zeros.
+
+`recovery-evidence.json` holds the same facts and `recovery-evidence.json.sig` its Ed25519 signature. **Check Evidence…** tells whether the record or a file changed since. The signature proves integrity, not who recovered the files or when: the key belongs to this computer, and is stored in `%LOCALAPPDATA%` with the latest scan.
+
+Previews and rebuilt videos are marked as such in the report: they are not the original files.
+
+Windows itself writes to a mounted drive. For evidence, use a hardware write blocker or make a raw image first, then choose **Open Disk Image**.
+
+## How it works
+
+1. **Read file index** (NTFS, exFAT, FAT32): finds deleted files with their name, folder and date, even after the Recycle Bin was emptied (NTFS).
+2. **Check contents**: makes sure the content is still there and does not belong to another file.
+3. **Search free space**: finds files by signature, without their name. Also works on a formatted or unreadable drive.
+
+Formats recognised by signature: JPEG, PNG, GIF, WebP, BMP, TIFF, HEIC, AVIF, DNG, CR2, CR3, NEF, ARW, ORF, PEF; MP4, MOV, M4V, 3GP, MKV, WebM, AVI, WMV, TS, MTS.
+
+## Limits
+
+- SSDs: TRIM usually erases the content soon after deletion. No software can bring it back.
+- A fragmented file is fully recoverable only while the file index still describes it.
+- Compressed or encrypted NTFS files are skipped.
+
+## Development
+
+```
+npm install
+npm run tauri dev                    # no administrator rights: disk images only
+npm run tauri build                  # target/release/recovery.exe
+npm run check
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo nextest run
+```
