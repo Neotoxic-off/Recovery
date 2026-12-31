@@ -10,7 +10,7 @@ import {
   type Sort,
   visibleFiles,
 } from "./filters";
-import { Inspector } from "./inspector";
+import { type Facts, Inspector } from "./inspector";
 import { sum } from "./stats";
 import { count, describeGap, extensionOf, formatSize } from "./text";
 
@@ -21,6 +21,8 @@ export interface FilesPageEvents {
   readonly onRepair: (file: FoundFile) => Promise<void>;
   readonly onVerify: (files: readonly FoundFile[]) => Promise<void>;
 }
+
+const NO_FACTS: Facts = { main: [], technical: [] };
 
 /** Everything a finished scan found, to sort, inspect and choose from. */
 export class FilesPage {
@@ -40,6 +42,8 @@ export class FilesPage {
   private readonly table: FileTable;
   private readonly selected = new Set<number>();
   private scan = 0;
+  /** Name of the drive or image the files come from. */
+  private source = "";
   private files: readonly FoundFile[] = [];
   private visible: FoundFile[] = [];
   private sort: Sort = { column: "size", descending: true };
@@ -50,11 +54,11 @@ export class FilesPage {
   constructor(private readonly events: FilesPageEvents) {
     this.repair.title =
       "Rebuilds this video with a healthy one from the same camera. Picture only, no sound.";
-    this.table = new FileTable(byId("file-table", HTMLElement), {
+    this.table = new FileTable(byId("file-grid", HTMLElement), {
       onFocus: (file): void => {
         this.current = file;
         const actions = isRebuildable(file) ? [this.repair] : [];
-        this.inspector.show(file, foundUrl(this.scan, file), [], ...actions);
+        this.inspector.show(file, foundUrl(this.scan, file), NO_FACTS, ...actions);
       },
       onSelect: (files, isSelected): void => {
         this.select(files, isSelected);
@@ -83,7 +87,8 @@ export class FilesPage {
   }
 
   clear(): void {
-    this.show({ scan: 0, files: [], gaps: [] });
+    this.source = "";
+    this.list({ scan: 0, files: [], gaps: [] });
   }
 
   /** Same files, with more known about them: filters and selection stay. */
@@ -92,7 +97,12 @@ export class FilesPage {
     this.refresh();
   }
 
-  show({ scan, files, gaps }: Pick<ScanResult, "scan" | "files" | "gaps">): void {
+  show(result: ScanResult): void {
+    this.source = result.subject.name;
+    this.list(result);
+  }
+
+  private list({ scan, files, gaps }: Pick<ScanResult, "scan" | "files" | "gaps">): void {
     this.scan = scan;
     this.files = files;
     this.selected.clear();
@@ -135,13 +145,17 @@ export class FilesPage {
       const direction = this.sort.descending ? "descending" : "ascending";
       if (header !== null) header.ariaSort = column === this.sort.column ? direction : "none";
     }
-    const isScanned = this.files.length > 0;
     byId("files-empty", HTMLElement).hidden = this.visible.length > 0;
-    setText(
-      "files-empty",
-      isScanned ? "No files match these filters." : "Scan a drive to list its deleted files.",
-    );
+    setText("files-empty", this.explainEmpty());
     this.showSelection();
+  }
+
+  private explainEmpty(): string {
+    if (this.source === "") return "Scan a drive to list its deleted files.";
+    if (this.files.length === 0) return "This scan found no deleted photos or videos.";
+    return this.files.every((file) => file.condition === "lost")
+      ? "Only names were found: the content of these files is gone. Choose Any Condition to see them."
+      : "No files match these filters.";
   }
 
   private sortBy(column: Column): void {
@@ -186,14 +200,18 @@ export class FilesPage {
   private showSelection(): void {
     const chosen = this.chosen();
     const shown = count(this.visible.length, "file");
+    const from = this.source === "" ? "" : ` from ${this.source}`;
     const size = formatSize(sum(chosen.map((file) => ({ files: 1, size: file.size }))).size);
     setText(
       "files-summary",
-      chosen.length === 0 ? shown : `${String(chosen.length)} of ${shown} selected, ${size}`,
+      chosen.length === 0
+        ? `${shown}${from}`
+        : `${String(chosen.length)} of ${shown}${from} selected, ${size}`,
     );
     this.selectAll.textContent = this.areAllSelected() ? "Deselect All" : "Select All";
     this.selectAll.disabled = this.visible.length === 0;
     this.recover.disabled = this.isBusy || chosen.length === 0;
+    this.recover.title = chosen.length === 0 ? "Select the files to recover first." : "";
     this.repair.disabled = this.isBusy;
     this.verify.disabled = this.isBusy || this.toVerify().length === 0;
   }
@@ -210,7 +228,8 @@ export class FilesPage {
 
 /** A recording cut before its end, in a format that can be rebuilt. */
 function isRebuildable(file: FoundFile): boolean {
-  return file.condition === "partial" && REBUILDABLE.has(extensionOf(file.name));
+  const isCut = file.condition === "partial" && file.flaw !== "doubtful";
+  return isCut && REBUILDABLE.has(extensionOf(file.name));
 }
 
 export function actionButton(label: string, action: () => Promise<void>): HTMLButtonElement {

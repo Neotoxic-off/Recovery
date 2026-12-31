@@ -57,7 +57,13 @@ export class SnapshotsPage {
     const cards = drives.map((drive) => this.driveCard(drive));
     byId("wizard-drives", HTMLElement).replaceChildren(...cards);
     byId("wizard-empty", HTMLElement).hidden = this.snapshots.length > 0;
-    setText("wizard-empty-title", snapshots === null ? "Couldn’t list snapshots" : "No snapshots");
+    byId("wizard-empty-help", HTMLElement).hidden = snapshots === null;
+    setText(
+      "wizard-empty-title",
+      snapshots === null
+        ? "Couldn’t list snapshots. Run Recovery as administrator, then try again."
+        : "No snapshots",
+    );
     if (this.step === "date") this.go("drive");
     else this.refresh();
   }
@@ -77,7 +83,8 @@ export class SnapshotsPage {
       this.showTimeline();
       this.go("date");
     } else if (this.step === "results") {
-      this.events.onShowFiles();
+      if (this.filesFound === 0) this.go("date");
+      else this.events.onShowFiles();
     } else if (this.chosen !== null) {
       await this.compare(this.chosen);
     }
@@ -91,7 +98,8 @@ export class SnapshotsPage {
       mark.ariaCurrent = name === step ? "step" : null;
       mark.classList.toggle("done", STEPS.indexOf(name) < STEPS.indexOf(step));
     }
-    this.next.textContent = NEXT_LABELS[step];
+    const isEmpty = step === "results" && this.filesFound === 0;
+    this.next.textContent = isEmpty ? "Choose Another Date" : NEXT_LABELS[step];
     this.refresh();
   }
 
@@ -102,8 +110,7 @@ export class SnapshotsPage {
     this.next.hidden = this.isComparing;
     this.next.disabled =
       (this.step === "drive" && this.letter === null) ||
-      (this.step === "date" && (this.chosen === null || this.isBusy)) ||
-      (this.step === "results" && this.filesFound === 0);
+      (this.step === "date" && (this.chosen === null || this.isBusy));
   }
 
   private driveCard(drive: Drive): HTMLLabelElement {
@@ -197,11 +204,11 @@ export class SnapshotsPage {
     this.filesFound = files.length;
     const date = formatDate(created);
     const isEmpty = files.length === 0;
-    setText("wizard-status", isEmpty ? "Nothing is missing" : count(files.length, "file"));
+    setText("wizard-status", isEmpty ? "No missing file found" : count(files.length, "file"));
     setText(
       "wizard-status-details",
       isEmpty
-        ? `Every photo and video from ${date} is still on the drive.`
+        ? `Compared with ${date} by name, size and date. If the files were deleted before then, choose an earlier date.`
         : `On the drive on ${date}, gone today.`,
     );
     const total = (kind: string): string =>

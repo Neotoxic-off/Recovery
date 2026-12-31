@@ -62,10 +62,13 @@ const FLAW_REASONS: Readonly<Record<Flaw, string>> = {
   erased: "Its place on the disk is blank",
   replaced: "Its place on the disk holds something else",
   incomplete: "The end of the file is missing",
+  doubtful: "This place on the disk may hold another deleted file. Check the picture",
 };
 
 /** One or two words for lists: the full check wins over the first impression. */
-export function describeCondition({ condition, verdict }: FoundFile): string {
+export function describeCondition({ condition, flaw, verdict }: FoundFile): string {
+  // A sound picture can still be the wrong one.
+  if (flaw === "doubtful") return "Doubtful";
   if (verdict?.state === "verified") return "Verified";
   if (verdict?.state !== "damaged" || verdict.intactPercent === null) {
     return CONDITION_NAMES[condition];
@@ -75,6 +78,7 @@ export function describeCondition({ condition, verdict }: FoundFile): string {
 
 /** Why the condition is what it is. */
 export function explainCondition({ flaw, verdict }: FoundFile): string {
+  if (flaw === "doubtful") return FLAW_REASONS[flaw];
   switch (verdict?.state) {
     case "verified":
       return "Read to the end without an error";

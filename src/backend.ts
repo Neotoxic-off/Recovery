@@ -17,7 +17,8 @@ export type Condition = "good" | "partial" | "lost";
 export type Stage = "index" | "check" | "search";
 export type Depth = "quick" | "deep";
 
-export type Flaw = "overwritten" | "partlyOverwritten" | "erased" | "replaced" | "incomplete";
+export type Flaw =
+  "overwritten" | "partlyOverwritten" | "erased" | "replaced" | "incomplete" | "doubtful";
 
 /** Result of reading a whole file, not just its structure. */
 export type Verdict =
@@ -103,6 +104,8 @@ export interface ScanResult extends Figures {
   readonly scan: number;
   readonly subject: Subject;
   readonly isResumable: boolean;
+  /** Deleted files left out because they are compressed or encrypted. */
+  readonly skipped: number;
   readonly gaps: readonly Gap[];
   readonly files: readonly FoundFile[];
 }
@@ -128,6 +131,8 @@ export interface DiskImage {
   readonly path: string;
   readonly sha256: string;
   readonly unreadableBytes: number;
+  /** Where the drive stopped responding, or `null` for a whole copy. */
+  readonly missingFrom: number | null;
 }
 
 export interface EvidenceCheck {
@@ -157,6 +162,7 @@ export const saveCase = (path: string): Promise<void> => invoke("save_case", { p
 export const openCase = (path: string): Promise<void> => invoke("open_case", { path });
 /** Path of the scan saved automatically, if there is one. */
 export const lastCase = (): Promise<string | null> => invoke("last_case");
+export const forgetLastCase = (): Promise<void> => invoke("forget_last_case");
 export const checkEvidence = (path: string): Promise<EvidenceCheck> =>
   invoke("check_evidence", { path });
 export const cancel = (): Promise<void> => invoke("cancel");
@@ -261,6 +267,8 @@ const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   changed:
     "This saved scan is of another drive, or the drive was formatted since. Nothing was opened.",
   diskFull: "The destination drive is full. Free up space or choose another drive.",
+  remoteImage:
+    "This saved scan points to a disk image on another computer, so it was not opened. Open the image itself with Open Disk Image if you trust it.",
   sameDrive:
     "That folder is on the drive you scanned. Saving there could erase the files you want back, so choose another drive.",
 };

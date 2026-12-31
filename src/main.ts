@@ -14,6 +14,7 @@ import {
   describeError,
   diagnose,
   type Drive,
+  forgetLastCase,
   type FoundFile,
   isCommandError,
   lastCase,
@@ -34,19 +35,32 @@ import {
   type Subject,
   verifyFiles,
 } from "./backend";
+import { ask } from "./ask";
 import { byId, onClick, setText } from "./dom";
 import { FilesPage } from "./files-page";
-import { describeDrive, OverviewPage } from "./overview-page";
+import {
+  describeDrive,
+  describeOutcome,
+  nextStep,
+  type Outcome,
+  OverviewPage,
+} from "./overview-page";
 import { RecoveredPage } from "./recovered-page";
 import { buildReport, type Recovery } from "./report";
 import { Sidebar } from "./sidebar";
 import { SnapshotsPage } from "./snapshots-page";
 import { count, driveName, formatDate, formatNumber, formatSize } from "./text";
 
+const appWindow = getCurrentWindow();
+
 /** What is on screen, ready to be scanned. */
 let shown: Subject | null = null;
 /** Where the listed files come from, even once another drive is on screen. */
 let scanned: Subject | null = null;
+let drives: readonly Drive[] = [];
+let isBusy = false;
+/** The window goes away once the current task has stopped cleanly. */
+let isClosing = false;
 
 const sidebar = new Sidebar({
   onDrive: showDrive,
@@ -58,6 +72,7 @@ const sidebar = new Sidebar({
   onLastCase: async (): Promise<void> => {
     await openSavedScan(await lastCase());
   },
+  onForget: forgetScan,
 });
 const filesPage = new FilesPage({ onRecover: recover, onRepair: repair, onVerify: verify });
 const recoveredPage = new RecoveredPage(checkSavedEvidence);
@@ -67,6 +82,9 @@ const overviewPage = new OverviewPage({
   onResume: resume,
   onSave: saveScan,
   onImage: imageDrive,
+  onShowFiles: (): void => {
+    sidebar.show("files");
+  },
   onExplore: (kind, extension): void => {
     filesPage.explore(kind, extension);
     sidebar.show("files");
@@ -81,13 +99,17 @@ const snapshotsPage = new SnapshotsPage({
   },
 });
 
-function setBusy(isBusy: boolean): void {
-  sidebar.setBusy(isBusy);
-  snapshotsPage.setBusy(isBusy);
+function setBusy(isWorking: boolean): void {
+  isBusy = isWorking;
+  sidebar.setBusy(isWorking);
+  snapshotsPage.setBusy(isWorking);
+  if (isClosing && !isWorking) void appWindow.destroy();
 }
 
-function showNotice(text: string): void {
-  byId("notice", HTMLElement).hidden = text === "";
+function showNotice(text: string, isProblem = true): void {
+  const notice = byId("notice", HTMLElement);
+  notice.hidden = text === "";
+  notice.classList.toggle("news", !isProblem);
   setText("notice-text", text);
 }
 
@@ -128,12 +150,12 @@ async function showDiagnosis(subject: Subject): Promise<void> {
 }
 
 async function loadDrives(): Promise<void> {
-  let drives: readonly Drive[] = [];
   await attempt(async () => {
     drives = await listDrives();
     sidebar.setDrives(drives);
     const [first] = drives;
-    if (shown === null && first !== undefined) showDrive(first);
+    if (shown === null && first === undefined) overviewPage.showNoDrive();
+    else if (shown === null && first !== undefined) showDrive(first);
     else if (shown?.target.type === "drive") sidebar.markDrive(shown.target.letter);
   });
   try {
@@ -156,7 +178,7 @@ async function compareSnapshot(
   };
   shown = subject;
   sidebar.markDrive("");
-  return runScan(subject, "Comparison", (report) =>
+  return runScan(subject, "Comparison", null, (report) =>
     startScan(subject, "quick", (update) => {
       report(update);
       onUpdate(update);
@@ -182,19 +204,20 @@ async function scan(depth: Depth): Promise<void> {
   const subject = shown;
   sidebar.show("overview");
   const name = depth === "quick" ? "Quick scan" : "Deep scan";
-  await runScan(subject, name, (onUpdate) => startScan(subject, depth, onUpdate));
+  await runScan(subject, name, depth, (onUpdate) => startScan(subject, depth, onUpdate));
 }
 
 async function resume(): Promise<void> {
   if (scanned === null) return;
   sidebar.show("overview");
-  await runScan(scanned, "Deep scan", resumeScan);
+  await runScan(scanned, "Deep scan", "deep", resumeScan);
 }
 
 /** `null` when it failed or was stopped. */
 async function runScan(
   subject: Subject,
   name: string,
+  depth: Depth | null,
   start: (onUpdate: (update: ScanUpdate) => void) => Promise<void>,
 ): Promise<ScanResult | null> {
   scanned = subject;
@@ -207,26 +230,34 @@ async function runScan(
       overviewPage.update(update);
     }),
   );
-  const result = await showResult(`${name} ${isComplete ? "complete" : "stopped"}`);
+  const title = `${name} ${isComplete ? "complete" : "stopped"}`;
+  const result = await showResult(title, isComplete ? depth : null);
   sidebar.showLastCase((await lastCase()) !== null);
   setBusy(false);
   return isComplete ? result : null;
 }
 
 /** Also lists what a stopped scan had found so far. */
-async function showResult(outcome: string): Promise<ScanResult | null> {
+async function showResult(title: string, completed: Depth | null): Promise<ScanResult | null> {
   try {
     const result = await scanResult();
     scanned = result.subject;
     filesPage.show(result);
     setText("nav-files-count", formatNumber(result.files.length));
     overviewPage.showResult(result.subject, result);
-    const found = `${outcome}. ${count(result.files.length, "file")} found.`;
-    overviewPage.finish(found, result.isResumable);
+    const recoverable = result.files.filter((file) => file.condition !== "lost").length;
+    const outcome: Outcome = {
+      title,
+      files: result.files.length,
+      recoverable,
+      completed,
+      skipped: result.skipped,
+    };
+    overviewPage.finish(describeOutcome(outcome), result.isResumable, nextStep(outcome));
     return result;
   } catch {
     // The drive could not even be opened: the notice already says why.
-    overviewPage.finish(outcome, false);
+    overviewPage.finish(title, false, "quick-scan");
     return null;
   }
 }
@@ -234,7 +265,17 @@ async function showResult(outcome: string): Promise<ScanResult | null> {
 async function saveScan(): Promise<void> {
   if (scanned === null) return;
   const path = await chooseCaseToSave(scanned.name.replaceAll(/[^\w -]/gu, ""));
-  if (path !== null) await attempt(() => saveCase(path));
+  if (path === null) return;
+  if (await attempt(() => saveCase(path))) showNotice(`Scan saved to ${path}.`, false);
+}
+
+async function forgetScan(): Promise<void> {
+  const isSure = await ask({
+    title: "Forget the last scan?",
+    text: "Its list of files is deleted from this computer. Files you recovered and scans you saved yourself stay.",
+    action: "Forget Scan",
+  });
+  if (isSure && (await attempt(forgetLastCase))) sidebar.showLastCase(false);
 }
 
 async function openSavedScan(path: string | null): Promise<void> {
@@ -242,7 +283,7 @@ async function openSavedScan(path: string | null): Promise<void> {
   setBusy(true);
   if (await attempt(() => openCase(path))) {
     sidebar.show("overview");
-    await showResult("Saved scan opened");
+    await showResult("Saved scan opened", null);
     shown = scanned;
     sidebar.markDrive(shown?.target.type === "drive" ? shown.target.letter : "");
   }
@@ -254,15 +295,20 @@ async function imageDrive(): Promise<void> {
   const { letter } = shown.target;
   const folder = await chooseImageFolder();
   if (folder === null) return;
+  const total = drives.find((drive) => drive.letter === letter)?.size ?? 0;
   const image = await work("Copying the drive", (report) =>
     createImage(letter, folder, (copied) => {
-      report(`Copying the drive, ${formatSize(copied)} done`);
+      report(`Copying the drive, ${formatSize(copied)} of ${formatSize(total)} done`);
     }),
   );
   if (image === null) return;
   showImage(image.path);
   await scan("deep");
-  if (image.unreadableBytes > 0) {
+  if (image.missingFrom !== null) {
+    showNotice(
+      `The drive stopped responding after ${formatSize(image.missingFrom)}. The image is incomplete, but it was kept and scanned.`,
+    );
+  } else if (image.unreadableBytes > 0) {
     showNotice(
       `${formatSize(image.unreadableBytes)} of the drive couldn’t be read. The log next to the image lists where.`,
     );
@@ -383,11 +429,30 @@ async function checkSavedEvidence(): Promise<void> {
   });
 }
 
-const appWindow = getCurrentWindow();
 onClick(byId("minimize", HTMLButtonElement), () => appWindow.minimize());
 onClick(byId("maximize", HTMLButtonElement), () => appWindow.toggleMaximize());
 onClick(byId("close", HTMLButtonElement), () => appWindow.close());
 onClick(byId("stop-work", HTMLButtonElement), cancel);
+
+async function closeSafely(): Promise<void> {
+  const isSure = await ask({
+    title: "Stop and close?",
+    text: "Recovery is still working. Files already recovered are kept. The one being copied, or an unfinished disk image, is deleted.",
+    action: "Stop and Close",
+  });
+  if (!isSure) return;
+  isClosing = true;
+  // The task may have ended while the question was on screen.
+  if (isBusy) await cancel();
+  else await appWindow.destroy();
+}
+
+void appWindow.onCloseRequested((event) => {
+  // A second try goes through, in case the drive no longer answers.
+  if (!isBusy || isClosing) return;
+  event.preventDefault();
+  void closeSafely();
+});
 
 /** A page reload leaves the previous task running in the background. */
 async function begin(): Promise<void> {

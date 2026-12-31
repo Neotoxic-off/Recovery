@@ -171,7 +171,7 @@ input[type="checkbox"]:checked {
 input[type="checkbox"]:checked::before {
   color: var(--on-accent);
   content: "✓" / "";
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -272,7 +272,7 @@ progress:indeterminate::-webkit-progress-bar {
 .row small {
   display: block;
   color: var(--label-2);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 #nav-files-count {
@@ -289,7 +289,7 @@ progress:indeterminate::-webkit-progress-bar {
 
 .section-title h2 {
   color: var(--label-2);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 #refresh {
@@ -427,7 +427,7 @@ main {
 
 #stats dt {
   color: var(--label-2);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 #stats dd {
@@ -438,8 +438,49 @@ main {
     sans-serif;
 }
 
-[data-state="idle"] :is(#stats, .map, .extensions) {
+[data-state="idle"] :is(#stats, .map, .extensions),
+#page-overview:not([data-state="idle"]) #guide,
+#guide:has(#advice:empty) {
   display: none;
+}
+
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+#guide {
+  flex: none;
+  margin: 0 14px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: var(--card);
+}
+
+#guide dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+
+#guide dt {
+  font-weight: 600;
+}
+
+#guide dd,
+#advice {
+  color: var(--label-2);
+}
+
+#advice {
+  margin-top: 12px;
+}
+
+#advice li:first-child {
+  color: var(--warning);
 }
 
 .chart {
@@ -540,11 +581,12 @@ main {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  justify-content: end;
   padding: 12px 20px;
 }
 
 #scan-status {
-  flex: 1;
+  flex: 1 1 240px;
   color: var(--label-2);
   font-variant-numeric: tabular-nums;
 }
@@ -554,9 +596,8 @@ main {
 }
 
 #page-overview:not([data-state="scanning"]) :is(#progress, #stop),
-#page-overview:not([data-state="idle"]) #create-image,
 #page-overview:not([data-state="done"]) :is(#save-case, #resume),
-#page-overview[data-state="scanning"] :is(#quick-scan, #deep-scan) {
+#page-overview[data-state="scanning"] :is(#create-image, #quick-scan, #deep-scan, #show-files) {
   display: none;
 }
 
@@ -580,7 +621,7 @@ main {
   gap: 4px 18px;
   margin-top: 8px;
   color: var(--label-2);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 #map-legend li {
@@ -748,6 +789,19 @@ tr > :last-child {
   content: " ▾";
 }
 
+#file-grid {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: 12px;
+  outline-offset: -2px;
+}
+
+#file-grid:has(.table-body:empty) {
+  flex: none;
+}
+
 #file-table {
   flex: 1;
   min-height: 0;
@@ -780,8 +834,10 @@ tr > :last-child {
   white-space: nowrap;
 }
 
-.table-row input {
-  justify-self: center;
+.table-row > span:first-child {
+  display: grid;
+  place-items: center;
+  padding: 0;
 }
 
 .table-row > span:nth-child(n + 3) {
@@ -878,6 +934,83 @@ tr > :last-child {
 
 #recoveries:empty {
   flex: none;
+}
+
+#evidence-check > * {
+  display: block;
+}
+
+#evidence-check[data-state="passed"] strong {
+  color: #a9d3b0;
+}
+
+#evidence-check:not([data-state="passed"]) strong {
+  color: var(--warning);
+}
+
+#last-case-row {
+  display: flex;
+  align-items: center;
+}
+
+#forget-case {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  background: none;
+  color: var(--label-2);
+}
+
+#forget-case svg {
+  width: 9px;
+  height: 9px;
+  stroke: currentcolor;
+}
+
+#notice.news {
+  background: var(--selected);
+  color: var(--label);
+}
+
+.inspector summary {
+  color: var(--label-2);
+}
+
+.inspector details .facts {
+  margin-top: 6px;
+}
+
+#ask {
+  width: min(400px, 90vw);
+  margin: auto;
+  padding: 22px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--raised);
+  color: var(--label);
+}
+
+#ask::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+#ask h2 {
+  font-size: 17px;
+}
+
+#ask p {
+  margin-top: 6px;
+  color: var(--label-2);
+}
+
+#ask form {
+  display: flex;
+  justify-content: end;
+  gap: 8px;
+  margin-top: 20px;
 }
 
 /* Snapshots: one question at a time */
@@ -1114,7 +1247,7 @@ label.point:hover .dot {
   position: absolute;
   top: 34px;
   color: var(--label-2);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 

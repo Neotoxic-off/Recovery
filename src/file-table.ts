@@ -1,5 +1,5 @@
 import type { FoundFile } from "./backend";
-import { create } from "./dom";
+import { byId, create } from "./dom";
 import { describeCondition, extensionOf, formatDate, formatSize } from "./text";
 
 const ROW_HEIGHT = 30;
@@ -12,25 +12,27 @@ export interface FileTableEvents {
 
 /** A list of any length: only the rows on screen exist. */
 export class FileTable {
+  private readonly scroller = byId("file-table", HTMLElement);
   private readonly body = create("div", "table-body");
   private files: readonly FoundFile[] = [];
   private selected: ReadonlySet<number> = new Set();
   private current = -1;
 
   constructor(
-    private readonly scroller: HTMLElement,
+    private readonly grid: HTMLElement,
     private readonly events: FileTableEvents,
   ) {
-    scroller.append(this.body);
-    scroller.addEventListener("scroll", () => {
+    this.scroller.append(this.body);
+    this.scroller.addEventListener("scroll", () => {
       this.render();
     });
-    scroller.addEventListener("keydown", (event) => {
-      this.onKey(event);
+    grid.addEventListener("keydown", (event) => {
+      // The sort buttons are in the grid too, and keep their own keys.
+      if (event.target === grid) this.onKey(event);
     });
     new ResizeObserver(() => {
       this.render();
-    }).observe(scroller);
+    }).observe(this.scroller);
   }
 
   show(files: readonly FoundFile[], selected: ReadonlySet<number>): void {
@@ -38,7 +40,9 @@ export class FileTable {
     this.selected = selected;
     this.current = -1;
     this.scroller.scrollTop = 0;
-    this.scroller.ariaRowCount = String(files.length);
+    // The header counts as a row.
+    this.grid.ariaRowCount = String(files.length + 1);
+    this.grid.removeAttribute("aria-activedescendant");
     this.body.style.height = `${String(files.length * ROW_HEIGHT)}px`;
     this.render();
   }
@@ -61,15 +65,18 @@ export class FileTable {
     const row = create(
       "div",
       `table-row ${file.condition}`,
-      checkbox,
+      create("span", "", checkbox),
       create("span", "", file.name),
       create("span", "", extensionOf(file.name).toUpperCase()),
       create("span", "", formatSize(file.size)),
       create("span", "", describeCondition(file)),
       create("span", "", file.modified === null ? "" : formatDate(file.modified)),
     );
+    for (const cell of row.children) cell.role = "gridcell";
     row.role = "row";
-    row.ariaRowIndex = String(position + 1);
+    row.id = rowId(position);
+    row.ariaRowIndex = String(position + 2);
+    row.ariaSelected = String(isSelected);
     row.ariaCurrent = position === this.current ? "true" : null;
     row.style.top = `${String(position * ROW_HEIGHT)}px`;
     row.addEventListener("click", (event) => {
@@ -95,16 +102,34 @@ export class FileTable {
     if (top < this.scroller.scrollTop) this.scroller.scrollTop = top;
     else if (bottom > this.scroller.scrollTop) this.scroller.scrollTop = bottom;
     this.render();
+    this.grid.setAttribute("aria-activedescendant", rowId(position));
     this.events.onFocus(file);
+  }
+
+  private destination(key: string): number | null {
+    const page = Math.max(1, Math.floor(this.scroller.clientHeight / ROW_HEIGHT) - 1);
+    const moves: Readonly<Record<string, number>> = {
+      ArrowDown: this.current + 1,
+      ArrowUp: this.current - 1,
+      PageDown: this.current + page,
+      PageUp: this.current - page,
+      Home: 0,
+      End: this.files.length - 1,
+    };
+    return moves[key] ?? null;
   }
 
   private onKey(event: KeyboardEvent): void {
     const file = this.files[this.current];
-    if (event.key === "ArrowDown") this.focus(this.current + 1);
-    else if (event.key === "ArrowUp") this.focus(this.current - 1);
+    const target = this.destination(event.key);
+    if (target !== null) this.focus(Math.min(Math.max(target, 0), this.files.length - 1));
     else if (event.key === " " && file !== undefined) {
       this.events.onSelect([file], !this.selected.has(file.id));
     } else return;
     event.preventDefault();
   }
+}
+
+function rowId(position: number): string {
+  return `file-row-${String(position)}`;
 }

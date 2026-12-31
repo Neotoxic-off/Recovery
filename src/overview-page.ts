@@ -25,7 +25,11 @@ const STAGE_NAMES: Readonly<Record<Stage, string>> = {
 
 export type OverviewState = "idle" | "scanning" | "done";
 
+const NEXT_STEPS = ["show-files", "deep-scan", "quick-scan"] as const;
+export type NextStep = (typeof NEXT_STEPS)[number];
+
 export interface OverviewEvents {
+  readonly onShowFiles: () => void;
   readonly onScan: (depth: Depth) => Promise<void>;
   readonly onStop: () => Promise<void>;
   readonly onResume: () => Promise<void>;
@@ -58,6 +62,7 @@ export class OverviewPage {
     });
     onClick(byId("quick-scan", HTMLButtonElement), () => events.onScan("quick"));
     onClick(byId("deep-scan", HTMLButtonElement), () => events.onScan("deep"));
+    onClick(byId("show-files", HTMLButtonElement), events.onShowFiles);
     onClick(byId("stop", HTMLButtonElement), events.onStop);
     onClick(this.resume, events.onResume);
     onClick(byId("save-case", HTMLButtonElement), events.onSave);
@@ -65,13 +70,18 @@ export class OverviewPage {
   }
 
   showDrive(drive: Drive): void {
+    byId("create-image", HTMLButtonElement).hidden = false;
     const used = drive.size - drive.free;
     this.setState("idle");
     setText("source-name", drive.label === "" ? "Untitled" : drive.label);
     setText("source-details", describeDrive(drive));
     setText("center-value", formatSize(drive.free));
     setText("center-label", "available");
-    setText("scan-status", caution(drive));
+    setText("scan-status", drive.isSsd ? SSD_WARNING : "");
+    byId("advice", HTMLUListElement).replaceChildren(
+      ...advise(drive).map((text) => create("li", "", text)),
+    );
+    this.suggest("quick-scan");
     this.showStats([]);
     this.sunburst.showUsage(drive.size === 0 ? 0 : used / drive.size);
   }
@@ -83,7 +93,6 @@ export class OverviewPage {
     }
   }
 
-  /** Replaces the general advice with what this drive shows. */
   showDiagnosis({ erasedPercent }: Diagnosis): void {
     setText("scan-status", describeDiagnosis(erasedPercent));
   }
@@ -108,17 +117,23 @@ export class OverviewPage {
     this.progress.value = total === 0 ? 0 : done / total;
     const percent = String(Math.floor(this.progress.value * 100));
     setText("scan-status", `${STAGE_NAMES[stage]}, ${percent}%${this.timeLeft(done, total)}`);
+    // Screen readers hear one step in ten, not every update.
+    setText("scan-announcement", `${STAGE_NAMES[stage]}, ${percent.slice(0, -1)}0%`);
     this.showFigures(figures);
   }
 
-  finish(status: string, isResumable: boolean): void {
+  /** `next` is the button to press now. */
+  finish(status: string, isResumable: boolean, next: NextStep): void {
     this.setState("done");
     this.resume.hidden = !isResumable;
     this.showStats(this.stats);
     setText("scan-status", status);
+    setText("scan-announcement", status);
+    this.suggest(next);
   }
 
-  showResult({ name, details }: Subject, figures: Figures): void {
+  showResult({ name, details, target }: Subject, figures: Figures): void {
+    byId("create-image", HTMLButtonElement).hidden = target.type !== "drive";
     setText("source-name", name);
     setText("source-details", details);
     this.showFigures(figures);
@@ -127,6 +142,17 @@ export class OverviewPage {
   private showFigures({ sourceSize, stats, cells }: Figures): void {
     this.showStats(stats);
     this.map.show(cells, sourceSize);
+  }
+
+  showNoDrive(): void {
+    setText("scan-status", "No drives found. Connect the drive or card, then refresh the list.");
+  }
+
+  private suggest(next: NextStep): void {
+    for (const id of NEXT_STEPS) {
+      byId(id, HTMLButtonElement).classList.toggle("primary", id === next);
+    }
+    byId("show-files", HTMLButtonElement).hidden = next !== "show-files";
   }
 
   private setState(state: OverviewState): void {
@@ -196,10 +222,61 @@ export function describeDrive({ letter, filesystem, size, isSsd }: Drive): strin
   return `${letter}: ${filesystem}, ${formatSize(size)}${isSsd ? ", SSD" : ""}`;
 }
 
-function caution(drive: Drive): string {
-  return drive.isSsd
-    ? "Windows usually erases deleted files on an SSD soon after deletion, so expect fewer results."
-    : "Avoid saving anything to this drive: new data can overwrite deleted files.";
+const SSD_WARNING =
+  "Windows usually erases deleted files on an SSD soon after deletion, so expect fewer results.";
+
+/** What to know before a scan, most important first. */
+export function advise({ filesystem, isSystem }: Drive): string[] {
+  const advice = [
+    "Stop using this drive until your files are recovered, and save them to another drive.",
+  ];
+  if (filesystem === "NTFS") advice.push("Deleted recently? Look in the Recycle Bin first.");
+  advice.push("Clicking, slow or disconnecting? Don’t scan it: create an image first.");
+  if (isSystem) {
+    advice.push(
+      "This drive holds Windows, so its scans are not saved automatically: use Save Scan.",
+    );
+  }
+  return advice;
+}
+
+export interface Outcome {
+  /** `Quick scan complete`. */
+  readonly title: string;
+  readonly files: number;
+  /** Files with content left. */
+  readonly recoverable: number;
+  /** Compressed or encrypted, so impossible to read. */
+  readonly skipped: number;
+  /** `null` when stopped or opened from a file. */
+  readonly completed: Depth | null;
+}
+
+export function describeOutcome(outcome: Outcome): string {
+  const { skipped } = outcome;
+  const found = describeFound(outcome);
+  return skipped === 0
+    ? found
+    : `${found} ${count(skipped, "compressed or encrypted file")} skipped.`;
+}
+
+function describeFound({ title, files, recoverable, completed }: Outcome): string {
+  if (files === 0 && completed === "quick") {
+    return "No deleted photos or videos in the file index. Try Deep Scan: it searches free space and can take hours.";
+  }
+  if (files === 0 && completed === "deep") {
+    return "No photos or videos found. They may have been overwritten or erased: check your backups, cloud storage and other cards.";
+  }
+  const found = `${title}. ${count(files, "file")} found.`;
+  return files > 0 && recoverable === 0
+    ? `${found} Only their names are left: the content is gone.`
+    : found;
+}
+
+/** Listing files comes first; without any, the deeper search. */
+export function nextStep({ files, completed }: Outcome): NextStep {
+  if (files > 0) return "show-files";
+  return completed === "quick" ? "deep-scan" : "quick-scan";
 }
 
 export function describeDiagnosis(erasedPercent: number): string {

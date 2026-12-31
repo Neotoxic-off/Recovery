@@ -77,11 +77,22 @@
       </button>
       <button id="open-case" class="row" type="button">
         <svg class="icon" aria-hidden="true"><use href="#icon-case" /></svg
-        ><span class="row-text">Open Saved Scan…</span></button
-      ><button id="last-case" class="row" type="button" hidden>
-        <svg class="icon" aria-hidden="true"><use href="#icon-refresh" /></svg
-        ><span class="row-text">Reopen Last Scan</span>
+        ><span class="row-text">Open Saved Scan…</span>
       </button>
+      <div id="last-case-row" hidden>
+        <button id="last-case" class="row" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#icon-refresh" /></svg
+          ><span class="row-text">Reopen Last Scan</span>
+        </button>
+        <button
+          id="forget-case"
+          type="button"
+          aria-label="Forget last scan"
+          title="Forget last scan"
+        >
+          <svg aria-hidden="true"><use href="#icon-close" /></svg>
+        </button>
+      </div>
     </nav>
 
     <main>
@@ -141,9 +152,23 @@
             <p id="detail-share"></p>
           </div>
         </div>
+        <div id="guide">
+          <dl>
+            <div>
+              <dt>Quick Scan</dt>
+              <dd>For recently deleted files. Minutes at most.</dd>
+            </div>
+            <div>
+              <dt>Deep Scan</dt>
+              <dd>For a formatted card, or when Quick Scan finds nothing. Can take hours.</dd>
+            </div>
+          </dl>
+          <ul id="advice"></ul>
+        </div>
         <div class="scan-bar">
           <progress id="progress" aria-label="Scan progress"></progress>
-          <p id="scan-status" role="status">Looking for drives</p>
+          <p id="scan-status">Looking for drives</p>
+          <p id="scan-announcement" class="unseen" role="status"></p>
           <button id="stop" type="button">Stop</button>
           <button
             id="create-image"
@@ -166,8 +191,8 @@
             type="button"
             title="Lists the deleted files the drive still remembers. Takes minutes at most."
           >
-            Quick Scan
-          </button>
+            Quick Scan</button
+          ><button id="show-files" type="button" hidden>Show Files</button>
         </div>
         <div class="map">
           <canvas
@@ -244,20 +269,28 @@
             </p>
             <ul id="gaps-list"></ul>
           </details>
-          <div class="table-head" role="row">
-            <span role="columnheader"><button id="sort-name" type="button">Name</button></span>
-            <span role="columnheader"
-              ><button id="sort-extension" type="button">Extension</button></span
-            >
-            <span role="columnheader"><button id="sort-size" type="button">Size</button></span>
-            <span role="columnheader"
-              ><button id="sort-condition" type="button">Condition</button></span
-            >
-            <span role="columnheader"
-              ><button id="sort-modified" type="button">Modified</button></span
-            >
+          <div
+            id="file-grid"
+            role="grid"
+            aria-label="Files found"
+            aria-multiselectable="true"
+            tabindex="0"
+          >
+            <div class="table-head" role="row" aria-rowindex="1">
+              <span role="columnheader"><button id="sort-name" type="button">Name</button></span>
+              <span role="columnheader"
+                ><button id="sort-extension" type="button">Extension</button></span
+              >
+              <span role="columnheader"><button id="sort-size" type="button">Size</button></span>
+              <span role="columnheader"
+                ><button id="sort-condition" type="button">Condition</button></span
+              >
+              <span role="columnheader"
+                ><button id="sort-modified" type="button">Modified</button></span
+              >
+            </div>
+            <div id="file-table" role="rowgroup"></div>
           </div>
-          <div id="file-table" role="table" aria-label="Files found" tabindex="0"></div>
           <p id="files-empty" class="empty"></p>
         </div>
         <aside id="file-inspector" class="inspector" aria-label="File details"></aside>
@@ -282,7 +315,7 @@
             <div id="wizard-drives" role="radiogroup" aria-labelledby="wizard-drive-title"></div>
             <div id="wizard-empty" hidden>
               <strong id="wizard-empty-title"></strong>
-              <p>
+              <p id="wizard-empty-help">
                 Windows only keeps earlier states of a drive when System Protection is on for it. A
                 quick or deep scan works without them.
               </p>
@@ -291,7 +324,9 @@
 
           <section id="wizard-date" class="wizard-step" aria-labelledby="wizard-date-title" hidden>
             <h2 id="wizard-date-title">When were the files still there?</h2>
-            <p class="wizard-help">Finds what was deleted between this date and today.</p>
+            <p class="wizard-help">
+              Choose a date before you deleted them. An older date finds more.
+            </p>
             <div id="wizard-chosen" aria-live="polite">
               <strong id="wizard-date-chosen"></strong>
               <span id="wizard-date-age"></span>
@@ -342,7 +377,7 @@
             </div>
             <button id="check-evidence" type="button">Check Evidence…</button>
           </header>
-          <p id="evidence-check" role="status" hidden></p>
+          <div id="evidence-check" role="status" hidden></div>
           <div id="recoveries"></div>
           <p id="recovered-empty" class="empty">
             Files you recover appear here with their SHA-256 digest and origin.
@@ -351,6 +386,15 @@
         <aside id="recovered-inspector" class="inspector" aria-label="File details"></aside>
       </section>
     </main>
+
+    <dialog id="ask" aria-labelledby="ask-title" aria-describedby="ask-text">
+      <h2 id="ask-title"></h2>
+      <p id="ask-text"></p>
+      <form method="dialog">
+        <button>Cancel</button>
+        <button id="ask-yes" class="primary" value="yes"></button>
+      </form>
+    </dialog>
 
     <dialog id="quick-look">
       <div id="quick-look-stage"></div>

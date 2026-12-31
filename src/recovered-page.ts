@@ -1,11 +1,11 @@
 import { type EvidenceCheck, type RecoveredFile, recoveredUrl, reveal } from "./backend";
 import { byId, create, onClick, setText } from "./dom";
 import { actionButton } from "./files-page";
-import { Inspector } from "./inspector";
+import { type Facts, Inspector } from "./inspector";
 import { createMedia, releaseMedia } from "./media";
 import { COPY_NAMES, type Recovery } from "./report";
 import { sum } from "./stats";
-import { count, formatDate, formatSize } from "./text";
+import { count, formatDate, formatNumber, formatSize } from "./text";
 
 /** The recovered files themselves, read from their copies, with their evidence. */
 export class RecoveredPage {
@@ -28,8 +28,14 @@ export class RecoveredPage {
   }
 
   showCheck(check: EvidenceCheck): void {
-    byId("evidence-check", HTMLElement).hidden = false;
-    setText("evidence-check", describeCheck(check));
+    const { state, title, details } = describeCheck(check);
+    const box = byId("evidence-check", HTMLElement);
+    box.hidden = false;
+    box.dataset["state"] = state;
+    box.replaceChildren(
+      create("strong", "", title),
+      ...details.map((detail) => create("span", "", detail)),
+    );
   }
 
   add(recovery: Recovery, reportPath: string | null): void {
@@ -66,12 +72,16 @@ export class RecoveredPage {
   }
 
   private inspect(file: RecoveredFile): void {
-    const facts = [
-      ["Copy", COPY_NAMES[file.copy]],
-      ["SHA-256", file.sha256],
-      ["Unreadable", formatSize(file.unreadableBytes)],
-      ["Saved to", file.path],
-    ] as const;
+    const facts: Facts = {
+      main: [
+        ["Copy", COPY_NAMES[file.copy]],
+        ["Saved to", file.path],
+      ],
+      technical: [
+        ["SHA-256", file.sha256],
+        ["Unreadable", formatSize(file.unreadableBytes)],
+      ],
+    };
     const show = actionButton("Show in Explorer", () => reveal(file.path));
     this.inspector.show(file, recoveredUrl(file), facts, show);
   }
@@ -88,17 +98,31 @@ function totalSize(files: readonly RecoveredFile[]): number {
   return files.reduce((total, file) => total + file.size, 0);
 }
 
-const SIGNERS: Readonly<Record<EvidenceCheck["signer"], string>> = {
-  thisComputer: "Signed by this computer and unchanged since.",
-  anotherComputer: "Signed by another computer and unchanged since.",
-  nobody: "Not trustworthy: the evidence file was changed, or never signed.",
-};
+export interface Verdict {
+  /** `unknown`: nothing changed, but anyone may have signed it. */
+  readonly state: "passed" | "unknown" | "failed";
+  readonly title: string;
+  readonly details: readonly string[];
+}
 
-export function describeCheck(check: EvidenceCheck): string {
+export function describeCheck(check: EvidenceCheck): Verdict {
   const { signer, publicKey, intact, changed, missing } = check;
-  const parts = [SIGNERS[signer], `${count(intact, "file")} identical.`];
-  if (changed.length > 0) parts.push(`Changed: ${changed.join(", ")}.`);
-  if (missing.length > 0) parts.push(`Missing: ${missing.join(", ")}.`);
-  if (publicKey !== "") parts.push(`Public key: ${publicKey}`);
-  return parts.join(" ");
+  const details: string[] = [];
+  if (changed.length > 0) details.push(`Changed: ${changed.join(", ")}`);
+  if (missing.length > 0) details.push(`Missing: ${missing.join(", ")}`);
+  if (publicKey !== "") details.push(`Public key: ${publicKey}`);
+  if (signer === "nobody") {
+    const title = "Failed: the record was changed, or never signed. Don’t trust what it says.";
+    return { state: "failed", title, details };
+  }
+  if (changed.length + missing.length > 0) {
+    const problems = `${count(changed.length, "file")} changed, ${formatNumber(missing.length)} missing`;
+    return { state: "failed", title: `Failed: ${problems}. The record itself is intact.`, details };
+  }
+  if (signer === "anotherComputer") {
+    const title = `${count(intact, "file")} match the record, but its signer is unknown. Compare the key below with the one you were given.`;
+    return { state: "unknown", title, details };
+  }
+  const title = `Passed: ${count(intact, "file")} match the record signed on this computer.`;
+  return { state: "passed", title, details };
 }

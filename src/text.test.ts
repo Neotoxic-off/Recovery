@@ -91,6 +91,11 @@ describe("condition texts", () => {
       "The end of the file is missing",
     ],
     [{ condition: "lost", flaw: "erased" }, "Lost", "Its place on the disk is blank"],
+    [
+      { condition: "partial", flaw: "doubtful", verdict: { state: "verified" } },
+      "Doubtful",
+      "This place on the disk may hold another deleted file. Check the picture",
+    ],
   ])("for %j", (changes, condition, reason) => {
     expect(describeCondition({ ...file, ...changes })).toBe(condition);
     expect(explainCondition({ ...file, ...changes })).toBe(reason);

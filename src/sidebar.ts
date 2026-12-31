@@ -10,6 +10,7 @@ export interface SidebarEvents {
   readonly onImage: () => Promise<void>;
   readonly onOpenCase: () => Promise<void>;
   readonly onLastCase: () => Promise<void>;
+  readonly onForget: () => Promise<void>;
   readonly onRefresh: () => Promise<void>;
 }
 
@@ -19,12 +20,14 @@ export class Sidebar {
   private readonly openImage = byId("open-image", HTMLButtonElement);
   private readonly openCase = byId("open-case", HTMLButtonElement);
   private readonly lastCase = byId("last-case", HTMLButtonElement);
+  private readonly forget = byId("forget-case", HTMLButtonElement);
   private readonly refresh = byId("refresh", HTMLButtonElement);
 
   constructor(private readonly events: SidebarEvents) {
     onClick(this.openImage, events.onImage);
     onClick(this.openCase, events.onOpenCase);
     onClick(this.lastCase, events.onLastCase);
+    onClick(this.forget, events.onForget);
     onClick(this.refresh, events.onRefresh);
     for (const page of PAGES) {
       onClick(byId(`nav-${page}`, HTMLButtonElement), () => {
@@ -46,7 +49,7 @@ export class Sidebar {
   }
 
   showLastCase(exists: boolean): void {
-    this.lastCase.hidden = !exists;
+    byId("last-case-row", HTMLElement).hidden = !exists;
   }
 
   /** `letter` is empty when working on a disk image. */
@@ -57,7 +60,13 @@ export class Sidebar {
   }
 
   setBusy(isBusy: boolean): void {
-    for (const button of [this.openImage, this.openCase, this.lastCase, this.refresh]) {
+    for (const button of [
+      this.openImage,
+      this.openCase,
+      this.lastCase,
+      this.forget,
+      this.refresh,
+    ]) {
       button.disabled = isBusy;
     }
     for (const button of this.drives.querySelectorAll("button")) button.disabled = isBusy;

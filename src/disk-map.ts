@@ -4,9 +4,9 @@ import { formatSize } from "./text";
 
 /** In the order of `State` in `src-tauri/src/disk_map.rs`. */
 const STATES = [
-  { name: "In use", color: "#575054" },
-  { name: "Free", color: "#211e21" },
-  { name: "Free, searched", color: "#4a2b3a" },
+  { name: "In use", color: "#8a8086" },
+  { name: "Free", color: "#3f393e" },
+  { name: "Free, searched", color: "#74435a" },
   { name: "Deleted photos", color: KIND_COLORS.image },
   { name: "Deleted videos", color: KIND_COLORS.video },
 ] as const;
