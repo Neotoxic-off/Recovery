@@ -31,13 +31,24 @@ impl Content {
     /// Where the first `size` bytes lie on the source.
     #[must_use]
     pub fn places(&self, size: u64) -> Vec<Range<u64>> {
+        self.places_of(0..size)
+    }
+
+    /// Where the bytes `wanted` of the file lie on the source.
+    #[must_use]
+    pub fn places_of(&self, wanted: Range<u64>) -> Vec<Range<u64>> {
         let Self::Extents(extents) = self else { return Vec::new() };
-        let mut left = size;
+        let mut start = 0;
         let mut places = Vec::new();
         for extent in extents {
-            let length = extent.length.min(left);
-            left -= length;
-            places.extend(extent.offset.filter(|_| length > 0).map(|start| start..start + length));
+            let end = start + extent.length;
+            let (from, to) = (wanted.start.max(start), wanted.end.min(end));
+            if let Some(offset) = extent.offset
+                && from < to
+            {
+                places.push(offset + (from - start)..offset + (to - start));
+            }
+            start = end;
         }
         places
     }
@@ -143,6 +154,18 @@ mod tests {
         ContentReader::new(&input, &content, 9).read_at(2, &mut buffer)?;
         assert_eq!(buffer, [52, 53, 0, 0, 10, 11, 12, 0, 0, 0]);
         Ok(())
+    }
+
+    #[test]
+    fn places_are_cut_to_the_wanted_bytes_and_skip_holes() {
+        let content = Content::Extents(vec![
+            Extent { offset: Some(50), length: 4 },
+            Extent { offset: None, length: 2 },
+            Extent { offset: Some(10), length: 4 },
+        ]);
+        assert_eq!(content.places(7), [50..54, 10..11]);
+        assert_eq!(content.places_of(3..7), [53..54, 10..11]);
+        assert_eq!(content.places_of(4..6), []);
     }
 
     #[test]

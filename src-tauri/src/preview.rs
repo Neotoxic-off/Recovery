@@ -6,6 +6,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use recovery_core::{ContentReader, FoundFile, ReadAt, Source};
+use tauri::http::response::Builder;
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{AppHandle, Manager, UriSchemeResponder};
 
@@ -50,13 +51,18 @@ fn found(workspace: &Workspace, scan: u32, file: usize) -> Option<(Arc<Source>, 
     Some((Arc::clone(&session.source), session.case.files.get(file)?.clone()))
 }
 
+/// The web view must not keep recovered pictures in its cache, on another disk.
+fn uncached() -> Builder {
+    Response::builder().header(header::CACHE_CONTROL, "no-store")
+}
+
 fn empty(status: StatusCode) -> HttpResult {
-    Response::builder().status(status).body(Vec::new())
+    uncached().status(status).body(Vec::new())
 }
 
 fn respond(reader: &dyn ReadAt, mime: &str, range: Option<&str>) -> HttpResult {
     let size = reader.size();
-    let builder = Response::builder()
+    let builder = uncached()
         .header(header::CONTENT_TYPE, mime)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::ACCEPT_RANGES, "bytes");
@@ -99,6 +105,18 @@ fn parse_range(header: &str, size: u64) -> Option<RangeInclusive<u64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_response_is_kept_in_the_cache() -> Result<(), Box<dyn std::error::Error>> {
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(file.path(), "photo")?;
+        let source = Source::open_image(file.path())?;
+        for range in [None, Some("bytes=1-2"), Some("bytes=9-")] {
+            let response = respond(&source, "image/jpeg", range)?;
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store", "{range:?}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn parse_range_clamps_to_the_file_and_the_limit() {

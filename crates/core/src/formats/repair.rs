@@ -8,7 +8,7 @@ use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 use super::bmff::read_box;
-use super::samples::{Sample, Track, children, find, read_track};
+use super::samples::{MAX_SAMPLES, Sample, Track, children, find, read_track};
 use super::window::Window;
 use crate::bytes::index;
 use crate::source::ReadAt;
@@ -184,7 +184,7 @@ fn read_bytes(window: &mut Window, range: Range<u64>) -> io::Result<Vec<u8>> {
 
 /// Runs of (count, value) as `stts` and `ctts` store them.
 fn read_runs(window: &mut Window, body: Range<u64>) -> io::Result<Vec<(u32, u32)>> {
-    let count = window.u32_be(body.start + 4)?.unwrap_or(0);
+    let count = window.u32_be(body.start + 4)?.unwrap_or(0).min(MAX_SAMPLES);
     let mut runs = Vec::new();
     for position in 0..u64::from(count) {
         let at = body.start + 8 + position * 8;
@@ -194,6 +194,18 @@ fn read_runs(window: &mut Window, body: Range<u64>) -> io::Result<Vec<(u32, u32)
         runs.push((count, value));
     }
     Ok(runs)
+}
+
+/// The value of each sample, for `limit` samples at most.
+fn expand(runs: Vec<(u32, u32)>, limit: u32) -> Vec<u32> {
+    let mut left = limit;
+    let mut values = Vec::new();
+    for (count, value) in runs {
+        let count = count.min(left);
+        left -= count;
+        values.extend((0..count).map(|_| value));
+    }
+    values
 }
 
 fn usual_duration(window: &mut Window, table: Range<u64>) -> io::Result<Option<u32>> {
@@ -208,12 +220,9 @@ fn usual_duration(window: &mut Window, table: Range<u64>) -> io::Result<Option<u
 fn read_delays(window: &mut Window, table: Range<u64>) -> io::Result<Option<(u32, Vec<u32>)>> {
     let Some(body) = find(window, table.clone(), *b"ctts")? else { return Ok(None) };
     let version = window.u32_be(body.start)?.unwrap_or(0);
-    let mut delays = Vec::new();
-    for (count, delay) in read_runs(window, body)? {
-        delays.extend((0..count.min(1_000_000)).map(|_| delay));
-    }
+    let delays = expand(read_runs(window, body)?, MAX_SAMPLES);
     let Some(keys) = find(window, table, *b"stss")? else { return Ok(Some((version, delays))) };
-    let count = window.u32_be(keys.start + 4)?.unwrap_or(0);
+    let count = window.u32_be(keys.start + 4)?.unwrap_or(0).min(MAX_SAMPLES);
     let mut starts = Vec::new();
     for position in 0..u64::from(count) {
         // Samples are numbered from 1.
@@ -558,4 +567,15 @@ fn sample_tables(model: &Model, frames: &[Frame], start: u64) -> Vec<u8> {
     let chunk = [&[0; 4][..], &1_u32.to_be_bytes(), &start.to_be_bytes()].concat();
     tables.extend(boxed(*b"co64", &chunk));
     tables
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expanded_runs_stop_at_the_limit() {
+        assert_eq!(expand(vec![(2, 7), (1, 9)], 10), [7, 7, 9]);
+        assert_eq!(expand(vec![(2, 7), (u32::MAX, 9), (u32::MAX, 1)], 4), [7, 7, 9, 9]);
+    }
 }

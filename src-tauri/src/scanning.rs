@@ -9,7 +9,8 @@ use tauri::ipc::Channel;
 
 use crate::case::{Case, Subject, Target};
 use crate::error::{CommandError, CommandResult, ErrorCode};
-use crate::session::{Session, Workspace, drive_of};
+use crate::location::is_on_drive;
+use crate::session::{Session, Workspace};
 use crate::stats::Stats;
 use crate::views::{Figures, ScanUpdate};
 
@@ -37,7 +38,9 @@ pub fn start(
 ) -> CommandResult<()> {
     *workspace.session.write()? = None;
     let source = open(workspace, &subject.target)?;
-    let case = Case::new(subject, &source, depth)?;
+    let image_of = workspace.imaged_drive(&subject.target)?;
+    let mut case = Case::new(subject, &source, depth)?;
+    case.image_of = image_of;
     run(workspace, Arc::new(source), case, backup, updates)
 }
 
@@ -64,7 +67,7 @@ fn run(
     let now = Instant::now();
     let mut recorder = Recorder {
         update: ScanUpdate { stage: Stage::Index, done: 0, total: 0, figures },
-        backup: is_elsewhere(&backup, case.subject.drive()).then_some(backup),
+        backup: is_elsewhere(&backup, case.drive()).then_some(backup),
         case: &mut case,
         updates,
         workspace,
@@ -91,10 +94,12 @@ impl Recorder<'_> {
             let current = Cancellable { input: &current, cancelled };
             return compare(&input, &current, &mut |event| self.record(event));
         }
-        match self.case.position {
+        let summary = match self.case.position {
             Some(position) => resume(&input, position, &found, &mut |event| self.record(event)),
             None => scan(&input, self.case.depth, &mut |event| self.record(event)),
-        }
+        }?;
+        self.case.skipped = summary.skipped;
+        Ok(())
     }
 
     fn record(&mut self, event: ScanEvent) {
@@ -140,6 +145,9 @@ impl Recorder<'_> {
 
     /// Losing the backup is no reason to lose the scan: it is not tried again.
     fn save(&mut self) {
+        if !self.case.is_worth_keeping() {
+            return;
+        }
         if self.backup.as_ref().is_some_and(|path| self.case.save(path).is_err()) {
             self.backup = None;
         }
@@ -148,8 +156,7 @@ impl Recorder<'_> {
 
 /// Whether writing to `path` leaves the scanned drive alone.
 fn is_elsewhere(path: &std::path::Path, scanned: Option<char>) -> bool {
-    let folder = path.parent().map(drive_of);
-    scanned.is_none() || matches!(folder, Some(Ok(drive)) if drive != scanned)
+    path.parent().is_some_and(|folder| is_on_drive(folder, scanned).is_ok_and(|is_on| !is_on))
 }
 
 pub fn open(workspace: &Workspace, target: &Target) -> io::Result<Source> {
@@ -163,5 +170,51 @@ pub fn open(workspace: &Workspace, target: &Target) -> io::Result<Source> {
     match target {
         Target::Snapshot { number, .. } => Source::open_snapshot(*number, size),
         _ => Source::open_drive(letter, size),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn scan_ntfs(workspace: &Workspace, depth: Depth, backup: &Path) -> CommandResult<()> {
+        let subject = Subject { target: ntfs_image(), name: String::new(), details: String::new() };
+        start(workspace, subject, depth, backup.to_owned(), &Channel::new(|_| Ok(())))
+    }
+
+    fn ntfs_image() -> Target {
+        let path = "../crates/core/tests/fixtures/ntfs.img";
+        Target::Image { path: Path::new(env!("CARGO_MANIFEST_DIR")).join(path) }
+    }
+
+    #[test]
+    fn an_image_protects_the_drive_it_was_made_from() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let backup = folder.path().join("last-scan.recovery");
+        let letter = folder.path().to_string_lossy().chars().next().ok_or("no letter")?;
+        let workspace = Workspace::default();
+        let Target::Image { path } = ntfs_image() else { return Err("no image".into()) };
+        workspace.remember_image(&path, letter).map_err(|error| error.detail)?;
+
+        scan_ntfs(&workspace, Depth::Deep, &backup).map_err(|error| error.detail)?;
+
+        let session = workspace.session.read().map_err(|error| error.to_string())?;
+        assert_eq!(session.as_ref().and_then(|session| session.case.drive()), Some(letter));
+        assert!(!backup.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_quick_scan_leaves_the_saved_deep_scan_alone() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let backup = folder.path().join("last-scan.recovery");
+        let scan = |depth| scan_ntfs(&Workspace::default(), depth, &backup);
+
+        assert!(scan(Depth::Deep).is_ok());
+        assert_eq!(Case::load(&backup)?.depth, Depth::Deep);
+        assert!(scan(Depth::Quick).is_ok());
+        assert_eq!(Case::load(&backup)?.depth, Depth::Deep);
+        Ok(())
     }
 }

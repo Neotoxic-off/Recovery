@@ -1,13 +1,14 @@
 //! Deleted files from FAT32 directories. Deletion erases the first letter of the
 //! short name and the cluster chain, so files are assumed to be contiguous.
 
+use std::collections::HashSet;
 use std::io;
 
 use crate::allocation::Allocation;
 use crate::bytes::{array_at, dos_time_ms, index, u16_le, u32_le, utf16_le};
 use crate::cluster_heap::ClusterHeap;
 use crate::content::{Content, Extent};
-use crate::exfat::{join, read_extents};
+use crate::exfat::{is_too_deep, join, read_extents};
 use crate::formats::{Family, Format, HEAD_LENGTH};
 use crate::scan::{Candidate, Progress, Volume};
 use crate::source::ReadAt;
@@ -33,7 +34,7 @@ struct Entry {
 }
 
 struct Directory {
-    bytes: Vec<u8>,
+    first_cluster: u32,
     path: String,
     deleted: bool,
 }
@@ -56,21 +57,25 @@ pub fn read(input: &dyn ReadAt, progress: Progress) -> io::Result<Option<Volume>
     let allocation = allocation(&heap);
     let reader = Reader { input, heap, allocation };
 
-    let bytes = read_extents(input, &reader.heap.chain(root, MAX_DIRECTORY_LENGTH))?;
     let (mut candidates, mut live) = (Vec::new(), Vec::new());
-    let mut pending = vec![Directory { bytes, path: String::new(), deleted: false }];
+    let mut pending = vec![Directory { first_cluster: root, path: String::new(), deleted: false }];
+    let mut clusters = HashSet::new();
     let mut visited = 0;
     while let Some(directory) = pending.pop() {
         visited += 1;
         progress(visited, visited + pending.len() as u64)?;
-        for entry in parse_entries(&directory.bytes) {
+        let Some(cluster) = reader.find_directory(&directory)? else { continue };
+        if !clusters.insert(cluster) {
+            continue;
+        }
+        let bytes = read_extents(input, &reader.directory_extents(cluster, directory.deleted))?;
+        for entry in parse_entries(&bytes) {
             let deleted = directory.deleted || entry.deleted;
             if entry.is_directory {
-                if index(visited) + pending.len() < MAX_DIRECTORIES
-                    && let Some(bytes) = reader.directory(entry.first_cluster, deleted)?
-                {
-                    let path = join(&directory.path, &entry.name);
-                    pending.push(Directory { bytes, path, deleted });
+                let path = join(&directory.path, &entry.name);
+                let has_room = index(visited) + pending.len() < MAX_DIRECTORIES;
+                if has_room && !is_too_deep(&path) {
+                    pending.push(Directory { first_cluster: entry.first_cluster, path, deleted });
                 }
             } else if let Some(format) = Format::from_name(&entry.name) {
                 let extents = if deleted {
@@ -90,7 +95,7 @@ pub fn read(input: &dyn ReadAt, progress: Progress) -> io::Result<Option<Volume>
             }
         }
     }
-    Ok(Some(Volume { allocation: reader.allocation, candidates, live }))
+    Ok(Some(Volume { allocation: reader.allocation, candidates, live, skipped: 0 }))
 }
 
 fn parse_boot_sector(boot: &[u8], volume_size: u64) -> Option<(ClusterHeap, u32, u64)> {
@@ -138,19 +143,28 @@ fn allocation(heap: &ClusterHeap) -> Allocation {
 }
 
 impl Reader<'_> {
-    fn directory(&self, first_cluster: u32, deleted: bool) -> io::Result<Option<Vec<u8>>> {
-        if !deleted {
-            let extents = self.heap.chain(first_cluster, MAX_DIRECTORY_LENGTH);
-            return read_extents(self.input, &extents).map(Some);
+    fn find_directory(&self, directory: &Directory) -> io::Result<Option<u32>> {
+        if !directory.deleted {
+            return Ok(Some(directory.first_cluster));
         }
         // A folder starts with an entry for itself that still has its full position.
-        for cluster in self.possible_clusters(first_cluster) {
-            let bytes = read_extents(self.input, &self.free_run(cluster))?;
-            if bytes.starts_with(b".       ") && entry_cluster(&bytes) == Some(cluster) {
-                return Ok(Some(bytes));
+        for cluster in self.possible_clusters(directory.first_cluster) {
+            let Some(offset) = self.heap.offset(cluster) else { continue };
+            let mut entry = [0; ENTRY_LENGTH];
+            self.input.read_at(offset, &mut entry)?;
+            if entry.starts_with(b".       ") && entry_cluster(&entry) == Some(cluster) {
+                return Ok(Some(cluster));
             }
         }
         Ok(None)
+    }
+
+    fn directory_extents(&self, cluster: u32, deleted: bool) -> Vec<Extent> {
+        if deleted {
+            self.free_run(cluster)
+        } else {
+            self.heap.chain(cluster, MAX_DIRECTORY_LENGTH)
+        }
     }
 
     fn file(&self, entry: &Entry, format: &Format) -> io::Result<Vec<Extent>> {

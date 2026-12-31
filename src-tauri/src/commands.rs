@@ -17,8 +17,9 @@ use crate::case::{Case, Subject, Target};
 use crate::drives::{self, Drive, Snapshot};
 use crate::error::{CommandError, CommandResult, ErrorCode};
 use crate::evidence::{self, Check};
+use crate::location::is_on_drive;
 use crate::scanning::{self, UPDATE_INTERVAL};
-use crate::session::{Session, Workspace, drive_of};
+use crate::session::{Session, Workspace};
 use crate::views::{
     Figures, FileView, ImageView, RecoveredView, RecoverySummary, ScanResult, ScanUpdate,
 };
@@ -76,6 +77,7 @@ pub async fn scan_result(app: AppHandle) -> CommandResult<ScanResult> {
         subject: case.subject.clone(),
         is_resumable: case.is_resumable(),
         gaps: case.gaps.clone(),
+        skipped: case.skipped,
         figures: Figures::new(case),
         files: files.collect(),
     })
@@ -86,7 +88,7 @@ pub async fn save_case(app: AppHandle, path: PathBuf) -> CommandResult<()> {
     let workspace = app.state::<Workspace>();
     let session = workspace.session.read()?;
     let case = &session.as_ref().ok_or_else(nothing_scanned)?.case;
-    refuse_scanned_drive(case.subject.drive(), path.parent().unwrap_or(&path))?;
+    refuse_scanned_drive(case.drive(), path.parent().unwrap_or(&path))?;
     Ok(case.save(&path)?)
 }
 
@@ -94,6 +96,9 @@ pub async fn save_case(app: AppHandle, path: PathBuf) -> CommandResult<()> {
 pub async fn open_case(app: AppHandle, path: PathBuf) -> CommandResult<()> {
     run_alone(app, move |workspace| {
         let case = Case::load(&path)?;
+        if case.names_remote_image(&path) {
+            return Err(CommandError::new(ErrorCode::RemoteImage, &case.subject.name));
+        }
         let source = scanning::open(workspace, &case.subject.target)?;
         if !case.matches(&source)? {
             return Err(CommandError::new(ErrorCode::Changed, &case.subject.name));
@@ -111,6 +116,13 @@ pub async fn last_case(app: AppHandle) -> CommandResult<Option<PathBuf>> {
     Ok(Some(backup_path(&app)?).filter(|path| path.exists()))
 }
 
+/// Deletes the scan saved automatically.
+#[tauri::command]
+pub async fn forget_last_case(app: AppHandle) -> CommandResult<()> {
+    let backup = backup_path(&app)?;
+    run_alone(app, move |_| Ok(Case::forget(&backup)?)).await
+}
+
 #[tauri::command]
 pub async fn create_image(
     app: AppHandle,
@@ -125,8 +137,14 @@ pub async fn create_image(
         let mut report = every_interval(workspace, &copied);
         let name = format!("drive-{letter}");
         let image = recovery_core::create_image(&input, &folder, &name, &mut report)?;
+        workspace.remember_image(&image.path, letter)?;
         let unreadable_bytes = image.unreadable.iter().map(|place| place.end - place.start).sum();
-        Ok(ImageView { path: image.path, sha256: image.sha256, unreadable_bytes })
+        Ok(ImageView {
+            path: image.path,
+            sha256: image.sha256,
+            unreadable_bytes,
+            missing_from: image.missing_from,
+        })
     })
     .await
 }
@@ -202,7 +220,8 @@ pub async fn save_report(destination: PathBuf, text: String) -> CommandResult<Pa
 #[tauri::command]
 pub async fn check_evidence(app: AppHandle, path: PathBuf) -> CommandResult<Check> {
     let keys = app.path().app_local_data_dir()?;
-    spawn_blocking(move || Ok(evidence::check(&path, &evidence::signing_key(&keys)?)?)).await?
+    spawn_blocking(move || Ok(evidence::check(&path, evidence::known_key(&keys)?.as_ref())?))
+        .await?
 }
 
 /// Opens a folder, or the folder of a file with that file selected.
@@ -226,9 +245,7 @@ async fn run_alone<T: Send + 'static>(
 ) -> CommandResult<T> {
     spawn_blocking(move || {
         let workspace = app.state::<Workspace>();
-        let Ok(_guard) = workspace.busy.try_lock() else {
-            return Err(CommandError::new(ErrorCode::Busy, &"another task is running"));
-        };
+        let _guard = workspace.claim()?;
         workspace.cancelled.store(false, Ordering::Relaxed);
         task(&workspace)
     })
@@ -240,7 +257,7 @@ fn backup_path(app: &AppHandle) -> CommandResult<PathBuf> {
 }
 
 fn refuse_scanned_drive(scanned: Option<char>, folder: &Path) -> CommandResult<()> {
-    if scanned.is_some() && drive_of(folder)? == scanned {
+    if is_on_drive(folder, scanned)? {
         return Err(CommandError::new(ErrorCode::SameDrive, &folder.display()));
     }
     Ok(())
@@ -269,7 +286,7 @@ fn recover(
 ) -> CommandResult<RecoverySummary> {
     let session = workspace.session.read()?;
     let Session { source, case, .. } = session.as_ref().ok_or_else(nothing_scanned)?;
-    refuse_scanned_drive(case.subject.drive(), destination)?;
+    refuse_scanned_drive(case.drive(), destination)?;
     let files: Vec<_> = ids.iter().filter_map(|id| case.files.get(*id)).cloned().collect();
     let input = Cancellable { input: &**source, cancelled: &workspace.cancelled };
     let mut send = every_interval(workspace, copied);
@@ -291,7 +308,7 @@ fn repair(
 ) -> CommandResult<RecoverySummary> {
     let session = workspace.session.read()?;
     let Session { source, case, .. } = session.as_ref().ok_or_else(nothing_scanned)?;
-    refuse_scanned_drive(case.subject.drive(), destination)?;
+    refuse_scanned_drive(case.drive(), destination)?;
     let file = case.files.get(id).ok_or_else(nothing_scanned)?;
     let input = Cancellable { input: &**source, cancelled: &workspace.cancelled };
     let reference = Source::open_image(reference)?;
@@ -310,7 +327,7 @@ fn conclude(
     keys: &Path,
 ) -> CommandResult<RecoverySummary> {
     if !report.recovered.is_empty() {
-        let written = evidence::signing_key(keys)
+        let written = evidence::signing_key(keys, case.drive())
             .and_then(|key| evidence::write(destination, case, &report, &key));
         if let Err(error) = written {
             let name = "Signed evidence".to_owned();

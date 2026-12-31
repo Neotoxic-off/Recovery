@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::ops::Range;
 
@@ -38,6 +38,15 @@ pub struct Volume {
     /// Deleted files.
     pub candidates: Vec<Candidate>,
     pub live: Vec<Candidate>,
+    /// Deleted media left out because it is compressed or encrypted.
+    pub skipped: u64,
+}
+
+/// What a scan could not report as files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScanSummary {
+    /// Deleted media left out because NTFS compressed or encrypted it.
+    pub skipped: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +80,8 @@ pub enum Flaw {
     Erased,
     /// Its place on the disk holds something else.
     Replaced,
+    /// The content may be another file's.
+    Doubtful,
     /// The end is missing.
     Incomplete,
 }
@@ -150,17 +161,18 @@ type Sink<'a> = &'a mut dyn FnMut(ScanEvent);
 ///
 /// # Errors
 /// Fails when the source stops being readable, or with `Interrupted` on cancellation.
-pub fn scan(input: &dyn ReadAt, depth: Depth, sink: Sink) -> io::Result<()> {
+pub fn scan(input: &dyn ReadAt, depth: Depth, sink: Sink) -> io::Result<ScanSummary> {
     if let Some(files) = thumbnails::read(input)? {
         for file in files {
             sink(ScanEvent::Found(file));
         }
-        return Ok(());
+        return Ok(ScanSummary::default());
     }
-    let Some(Volume { allocation, candidates, live }) = read_volume(input, sink)? else {
+    let Some(Volume { allocation, candidates, live, skipped }) = read_volume(input, sink)? else {
         let everything = 0..input.size();
         sink(ScanEvent::Free(vec![everything.clone()]));
-        return search(input, &[everything], None, &BTreeMap::new(), 0, sink);
+        search(input, &[everything], None, &BTreeMap::new(), 0, sink)?;
+        return Ok(ScanSummary::default());
     };
     let free = allocation.free_ranges();
     sink(ScanEvent::Free(free.clone()));
@@ -168,10 +180,10 @@ pub fn scan(input: &dyn ReadAt, depth: Depth, sink: Sink) -> io::Result<()> {
     let gaps = find_gaps(names.map(|file| (file.folder.as_str(), file.name.as_str())));
     sink(ScanEvent::Gaps(gaps));
     let recovered = check(input, candidates, &allocation, sink)?;
-    if depth == Depth::Quick {
-        return Ok(());
+    if depth == Depth::Deep {
+        search(input, &free, Some(&allocation), &recovered, 0, sink)?;
     }
-    search(input, &free, Some(&allocation), &recovered, 0, sink)
+    Ok(ScanSummary { skipped })
 }
 
 /// Continues the search of a deep scan from `position`, after the files `found`.
@@ -183,19 +195,22 @@ pub fn resume(
     position: u64,
     found: &[FoundFile],
     sink: Sink,
-) -> io::Result<()> {
-    let allocation = read_volume(input, sink)?.map(|volume| volume.allocation);
+) -> io::Result<ScanSummary> {
+    let volume = read_volume(input, sink)?;
+    let skipped = volume.as_ref().map_or(0, |volume| volume.skipped);
+    let allocation = volume.map(|volume| volume.allocation);
     let everything = 0..input.size();
     let free = allocation.as_ref().map_or(vec![everything], Allocation::free_ranges);
     sink(ScanEvent::Free(free.clone()));
     let intact = found.iter().filter(|file| file.condition == Condition::Good);
     let recovered = intact.flat_map(|file| file.content.places(u64::MAX));
     let recovered = recovered.map(|place| (place.start, place.end)).collect();
-    search(input, &free, allocation.as_ref(), &recovered, position, sink)
+    search(input, &free, allocation.as_ref(), &recovered, position, sink)?;
+    Ok(ScanSummary { skipped })
 }
 
 /// Lists media present in `snapshot`, an earlier state of a drive, and gone from
-/// `current`. A file renamed or moved since is still there.
+/// `current` or changed since. A file only renamed or moved is still there.
 ///
 /// # Errors
 /// As `scan`, and with `InvalidData` when either has no readable filesystem.
@@ -204,19 +219,14 @@ pub fn compare(snapshot: &dyn ReadAt, current: &dyn ReadAt, sink: Sink) -> io::R
     let earlier = read_volume(snapshot, sink)?.ok_or_else(unreadable)?;
     let present = read_volume(current, sink)?.ok_or_else(unreadable)?.live;
     sink(ScanEvent::Free(earlier.allocation.free_ranges()));
-    let path = |file: &Candidate| (file.folder.to_lowercase(), file.name.to_lowercase());
-    let paths: HashSet<_> = present.iter().map(path).collect();
     let contents: HashSet<_> = present.iter().map(|file| (file.size, file.modified)).collect();
-    let is_missing = |file: &Candidate| {
-        file.size > 0
-            && !paths.contains(&path(file))
-            && !contents.contains(&(file.size, file.modified))
-    };
+    let is_missing =
+        |file: &Candidate| file.size > 0 && !contents.contains(&(file.size, file.modified));
     let mut missing: Vec<Candidate> = earlier.live.into_iter().filter(is_missing).collect();
     missing.sort_by_key(|file| file.content.first_offset());
     let total = missing.len() as u64;
     for (done, file) in (1..).zip(missing) {
-        let condition = (Condition::Good, None);
+        let condition = partial_or_good(false, file.content.length() < file.size);
         sink(ScanEvent::Found(named_file(snapshot, file, condition, Origin::Snapshot)?));
         sink(ScanEvent::Progress { stage: Stage::Check, done, total });
     }
@@ -273,9 +283,11 @@ fn check(
     // Disk order spares hard drives most of the seeking.
     candidates.sort_by_key(|candidate| candidate.content.first_offset());
     let total = candidates.len() as u64;
+    let shared = find_shared(&candidates);
     let mut recovered = BTreeMap::new();
-    for (done, candidate) in (1..).zip(candidates) {
-        if let Some((condition, flaw)) = judge(input, &candidate, allocation)? {
+    for ((done, candidate), is_shared) in (1..).zip(candidates).zip(shared) {
+        if let Some((condition, flaw)) = judge(input, &candidate, allocation, is_shared)? {
+            // A doubtful file is left to the search too, which may name its real content.
             if condition == Condition::Good {
                 let places = candidate.content.places(u64::MAX);
                 recovered.extend(places.iter().map(|place| (place.start, place.end)));
@@ -288,11 +300,41 @@ fn check(
     Ok(recovered)
 }
 
+/// Tells which candidates have content in places another one claims as well. The same
+/// file listed twice, as a move leaves it on exFAT and FAT32, does not contradict itself.
+fn find_shared(candidates: &[Candidate]) -> Vec<bool> {
+    let mut files = HashMap::new();
+    let mut owners = Vec::new();
+    let mut claims = Vec::new();
+    for (number, file) in candidates.iter().enumerate() {
+        let places = file.content.places(file.size);
+        let owner = *files.entry((places.clone(), file.size, file.modified)).or_insert(number);
+        if owner == number {
+            claims.extend(places.iter().map(|place| (place.start, place.end, number)));
+        }
+        owners.push(owner);
+    }
+    claims.sort_unstable();
+    let mut shared = HashSet::new();
+    // The claim reaching the furthest is the only one a later claim must be compared to.
+    let (mut furthest, mut holder) = (0, 0);
+    for (start, end, owner) in claims {
+        if start < furthest {
+            shared.extend([owner, holder]);
+        }
+        if end > furthest {
+            (furthest, holder) = (end, owner);
+        }
+    }
+    owners.iter().map(|owner| shared.contains(owner)).collect()
+}
+
 /// `None` when there is nothing to show.
 fn judge(
     input: &dyn ReadAt,
     candidate: &Candidate,
     allocation: &Allocation,
+    is_shared: bool,
 ) -> io::Result<Option<(Condition, Option<Flaw>)>> {
     if candidate.size == 0 {
         return Ok(None);
@@ -318,6 +360,10 @@ fn judge(
     if family.is_none() && (candidate.format.family.is_some() || is_blank) {
         let flaw = if is_blank { Flaw::Erased } else { Flaw::Replaced };
         return Ok(Some((Condition::Lost, Some(flaw))));
+    }
+    let is_foreign = candidate.format.family.is_some_and(|expected| family != Some(expected));
+    if overlap == Overlap::None && (is_shared || is_foreign) {
+        return Ok(Some((Condition::Partial, Some(Flaw::Doubtful))));
     }
     let is_broken = match family.filter(|family| family.is_quick_to_measure()) {
         Some(family) => family.measure(&reader)?.is_some_and(|measured| !measured.complete),
@@ -444,4 +490,84 @@ fn carve(
         mime: format.mime,
         content: Content::Extents(extents),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::Path;
+
+    use crate::source::Source;
+
+    fn candidate(name: &str, places: &[(u64, u64)]) -> io::Result<Candidate> {
+        let extent =
+            |(start, end): &(u64, u64)| Extent { offset: Some(*start), length: end - start };
+        let content = Content::Extents(places.iter().map(extent).collect());
+        Ok(Candidate {
+            name: name.to_owned(),
+            folder: String::new(),
+            format: Format::from_name(name).ok_or(ErrorKind::InvalidInput)?,
+            size: content.length(),
+            modified: None,
+            content,
+        })
+    }
+
+    #[test]
+    fn every_file_sharing_a_place_is_told() -> io::Result<()> {
+        let files = [
+            candidate("around.jpg", &[(0, 100)])?,
+            candidate("inside.jpg", &[(10, 20)])?,
+            candidate("fragment.jpg", &[(500, 510), (90, 95)])?,
+            candidate("next.jpg", &[(100, 200)])?,
+            candidate("alone.jpg", &[(600, 700)])?,
+        ];
+        assert_eq!(find_shared(&files), [true, true, true, false, false]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_listed_twice_does_not_contradict_itself() -> io::Result<()> {
+        let mut files =
+            vec![candidate("a.jpg", &[(0, 100)])?, candidate("$RABCDEF.jpg", &[(0, 100)])?];
+        assert_eq!(find_shared(&files), [false, false]);
+        files.push(candidate("b.jpg", &[(50, 60)])?);
+        assert_eq!(find_shared(&files), [true, true, true]);
+        Ok(())
+    }
+
+    #[test]
+    fn content_of_another_family_is_doubtful() -> io::Result<()> {
+        let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media");
+        let doubtful = (Condition::Partial, Some(Flaw::Doubtful));
+        let good = (Condition::Good, None);
+        let cases = [
+            ("a.jpg", "a.jpg", false, good),
+            ("a.jpg", "a.jpg", true, doubtful),
+            ("a.jpg", "a.mp4", false, doubtful),
+            ("b.png", "b.jpg", false, doubtful),
+            // Same container, or a format whose content cannot be recognised.
+            ("h.mov", "h.mp4", false, good),
+            ("o.avif", "o.heic", false, good),
+            ("f.tiff", "f.nef", false, good),
+            ("n.mts", "n.mpg", false, good),
+        ];
+        for (content, name, is_shared, expected) in cases {
+            let source = Source::open_image(&media.join(content))?;
+            let size = fs::metadata(media.join(content))?.len();
+            let free = Allocation {
+                bitmap: vec![0; index(size)],
+                cluster_size: 512,
+                start: 0,
+                cluster_count: size,
+            };
+            let file = candidate(name, &[(0, size)])?;
+            assert_eq!(judge(&source, &file, &free, is_shared)?, Some(expected), "{name}");
+            let used = Allocation { bitmap: vec![0b10; index(size)], ..free };
+            let overwritten = (Condition::Partial, Some(Flaw::PartlyOverwritten));
+            assert_eq!(judge(&source, &file, &used, is_shared)?, Some(overwritten), "{name}");
+        }
+        Ok(())
+    }
 }

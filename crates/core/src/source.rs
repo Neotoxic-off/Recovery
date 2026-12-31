@@ -23,6 +23,11 @@ const DEVICE_LOST_CODES: [i32; 6] = [
     1167, // ERROR_DEVICE_NOT_CONNECTED
 ];
 
+/// Whether the whole device behind `error` is gone.
+pub fn is_device_lost(error: &io::Error) -> bool {
+    error.raw_os_error().is_some_and(|code| DEVICE_LOST_CODES.contains(&code))
+}
+
 pub trait ReadAt: Sync {
     fn size(&self) -> u64;
     /// Fills `buffer` from `offset`; bytes past the end or on bad sectors are zero.
@@ -78,8 +83,7 @@ impl Source {
         let Err(error) = self.read_fully(offset, buffer) else {
             return Ok(());
         };
-        let lost = error.raw_os_error().is_some_and(|code| DEVICE_LOST_CODES.contains(&code));
-        if lost || error.kind() == ErrorKind::PermissionDenied {
+        if is_device_lost(&error) || error.kind() == ErrorKind::PermissionDenied {
             return Err(error);
         }
         if buffer.len() as u64 <= BLOCK {

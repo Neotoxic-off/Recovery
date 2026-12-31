@@ -38,6 +38,12 @@ impl DiskMap {
         Self { cell_length, cells: vec![Cell::default(); count] }
     }
 
+    /// Whether this is the map of a source of that size, once read from a file.
+    pub fn fits(&self, source_size: u64) -> bool {
+        let expected = Self::new(source_size);
+        self.cell_length == expected.cell_length && self.cells.len() == expected.cells.len()
+    }
+
     /// Replaces what was known: a resumed scan reads the drive anew.
     pub fn set_free(&mut self, ranges: &[Range<u64>]) {
         for cell in &mut self.cells {

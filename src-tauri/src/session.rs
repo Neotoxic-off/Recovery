@@ -1,11 +1,13 @@
-use std::path::{Component, Path, Prefix};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
 
 use recovery_core::{RecoveredFile, Source};
 
-use crate::case::Case;
+use crate::case::{Case, Target};
 use crate::drives::Drive;
+use crate::error::{CommandError, CommandResult, ErrorCode};
 
 /// The latest scan. A file's identifier is its position in the files of the case.
 pub struct Session {
@@ -21,23 +23,35 @@ pub struct Workspace {
     pub last_session: AtomicU32,
     /// Every file recovered since the app started, by identifier.
     pub recovered: Mutex<Vec<RecoveredFile>>,
+    /// The drive each image made since the app started is a copy of.
+    pub images: Mutex<HashMap<PathBuf, char>>,
     pub cancelled: AtomicBool,
     /// Held during a scan or a recovery: they never overlap.
     pub busy: Mutex<()>,
 }
 
-/// The drive a folder really lives on, through any link or substituted drive.
-pub fn drive_of(folder: &Path) -> std::io::Result<Option<char>> {
-    let path = folder.canonicalize()?;
-    let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return Ok(None);
-    };
-    Ok(match prefix.kind() {
-        Prefix::VerbatimDisk(letter) | Prefix::Disk(letter) => {
-            Some(char::from(letter.to_ascii_uppercase()))
+impl Workspace {
+    pub fn remember_image(&self, image: &Path, letter: char) -> CommandResult<()> {
+        self.images.lock()?.insert(image.canonicalize()?, letter);
+        Ok(())
+    }
+
+    /// The drive a target is an image of, when this app made it.
+    pub fn imaged_drive(&self, target: &Target) -> CommandResult<Option<char>> {
+        let Target::Image { path } = target else { return Ok(None) };
+        Ok(self.images.lock()?.get(&path.canonicalize()?).copied())
+    }
+
+    /// Reserves the disk for one task. A task that panicked no longer holds it.
+    pub fn claim(&self) -> CommandResult<MutexGuard<'_, ()>> {
+        match self.busy.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => {
+                Err(CommandError::new(ErrorCode::Busy, &"another task is running"))
+            }
         }
-        _ => None,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -45,16 +59,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drive_of_resolves_relative_folders() -> std::io::Result<()> {
-        let current = std::env::current_dir()?;
-        let expected =
-            current.to_string_lossy().chars().next().map(|letter| letter.to_ascii_uppercase());
-        assert_eq!(drive_of(Path::new("."))?, expected);
-        Ok(())
-    }
+    fn only_a_running_task_keeps_the_disk() -> Result<(), String> {
+        let workspace = Workspace::default();
+        let task = std::thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                let _guard = workspace.claim();
+                panic!("a task that fails");
+            });
+            task.join()
+        });
+        assert!(task.is_err() && workspace.busy.is_poisoned());
 
-    #[test]
-    fn drive_of_a_missing_folder_fails() {
-        assert!(drive_of(Path::new("missing-folder")).is_err());
+        let _guard = workspace.claim().map_err(|error| error.detail)?;
+
+        assert!(matches!(workspace.claim(), Err(error) if matches!(error.code, ErrorCode::Busy)));
+        Ok(())
     }
 }

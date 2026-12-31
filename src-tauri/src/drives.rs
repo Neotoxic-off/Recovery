@@ -1,15 +1,18 @@
 use std::io;
-use std::os::windows::process::CommandExt;
-use std::process::Command;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::system;
+
+/// Modules load from Windows only: the folder of the user comes first otherwise,
+/// and anyone could plant one there for this process to run as administrator.
+const PREAMBLE: &str = r#"$env:PSModulePath = "$PSHOME\Modules"
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+"#;
 
 /// Partition sizes are preferred: Windows reports 0 for a damaged volume.
 const LIST_SCRIPT: &str = r#"
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $disks = @{}
 Get-PhysicalDisk | ForEach-Object { $disks["$($_.DeviceId)"] = "$($_.MediaType)" }
 $partitions = @{}
@@ -31,7 +34,6 @@ ConvertTo-Json -Compress -InputObject $drives
 "#;
 
 const SNAPSHOT_SCRIPT: &str = r"
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 $letters = @{}
 Get-CimInstance Win32_Volume | Where-Object DriveLetter | ForEach-Object {
@@ -78,16 +80,10 @@ pub fn list_snapshots() -> io::Result<Vec<Snapshot>> {
 }
 
 fn run<T: DeserializeOwned>(script: &str) -> io::Result<T> {
-    let root = std::env::var("SystemRoot").map_err(io::Error::other)?;
-    // The full path matters: this process runs as administrator.
-    let output = Command::new(format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"))
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(String::from_utf8_lossy(&output.stderr).into_owned()));
-    }
-    serde_json::from_slice(&output.stdout).map_err(io::Error::other)
+    let script = format!("{PREAMBLE}{script}");
+    let arguments = ["-NoProfile", "-NonInteractive", "-Command", &script];
+    let output = system::run(r"WindowsPowerShell\v1.0\powershell.exe", arguments)?;
+    serde_json::from_slice(&output).map_err(io::Error::other)
 }
 
 #[cfg(test)]
@@ -98,6 +94,15 @@ mod tests {
     fn list_includes_the_system_drive() -> io::Result<()> {
         let drives = list()?;
         assert!(drives.iter().any(|drive| drive.is_system && drive.size > 0));
+        Ok(())
+    }
+
+    #[test]
+    fn scripts_load_modules_from_windows_only() -> io::Result<()> {
+        let folders: String = run("ConvertTo-Json $env:PSModulePath")?;
+        let root = std::env::var("SystemRoot").map_err(io::Error::other)?;
+        let expected = format!(r"{root}\System32\WindowsPowerShell\v1.0\Modules");
+        assert!(folders.eq_ignore_ascii_case(&expected), "{folders}");
         Ok(())
     }
 }

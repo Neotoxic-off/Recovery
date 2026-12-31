@@ -9,7 +9,7 @@ use super::window::Window;
 
 /// Fields before the boxes nested in a video description.
 const VIDEO_ENTRY_LENGTH: u64 = 86;
-const MAX_SAMPLES: u32 = 20_000_000;
+pub const MAX_SAMPLES: u32 = 20_000_000;
 
 pub struct Sample {
     pub offset: u64,

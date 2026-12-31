@@ -25,7 +25,8 @@ const END_OF_ATTRIBUTES: u32 = 0xFFFF_FFFF;
 
 const COMPRESSED_OR_ENCRYPTED: u16 = 0x40FF;
 const DOS_NAMESPACE: u8 = 2;
-const MAX_DEPTH: usize = 128;
+/// Most parts of a path, file name included.
+pub const MAX_DEPTH: usize = 128;
 const READ_LENGTH: u64 = 1024 * 1024;
 
 struct Geometry {
@@ -39,6 +40,8 @@ struct Data {
     size: u64,
     /// Position of these extents in the file; not zero in extension records.
     first_cluster: u64,
+    /// Compressed or encrypted: its extents do not hold the file as it was.
+    is_packed: bool,
     content: Content,
 }
 
@@ -53,6 +56,7 @@ struct Record {
     sequence: u16,
     /// Record this one extends, or zero.
     base: u64,
+    base_sequence: u16,
     name: Option<Name>,
     modified: Option<i64>,
     data: Option<Data>,
@@ -67,15 +71,21 @@ struct Directory {
 struct MediaFile {
     is_deleted: bool,
     record: u64,
+    sequence: u16,
     name: Name,
     format: &'static Format,
     modified: Option<i64>,
-    data: Data,
+    /// `None` when all of it is in extension records.
+    data: Option<Data>,
 }
 
-/// Later extents of a file, kept in an extension record.
+/// Extents of a file, kept in an extension record.
 struct Fragment {
+    base_sequence: u16,
+    /// Of the whole file; only meaningful when `first_cluster` is zero.
+    size: u64,
     first_cluster: u64,
+    is_packed: bool,
     extents: Vec<Extent>,
 }
 
@@ -107,10 +117,9 @@ pub fn read(input: &dyn ReadAt, progress: Progress) -> io::Result<Option<Volume>
     };
     let files = std::mem::take(&mut table.files);
     let (deleted, live): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| file.is_deleted);
-    let list = |files: Vec<MediaFile>| {
-        files.into_iter().map(|file| table.candidate(file, &geometry)).collect()
-    };
-    Ok(Some(Volume { allocation, candidates: list(deleted), live: list(live) }))
+    let (candidates, skipped) = table.candidates(deleted, &geometry);
+    let (live, _) = table.candidates(live, &geometry);
+    Ok(Some(Volume { allocation, candidates, live, skipped }))
 }
 
 /// How the volume is filled, without reading its whole file table.
@@ -190,7 +199,8 @@ fn read_table(
             }
         }
         // A fragmented table lists its later extents in records found on the way.
-        append_fragments(&mut extents, table.fragments.get(&(TABLE_RECORD, true)), geometry);
+        let fragments = table.fragments.get(&(TABLE_RECORD, true));
+        append_fragments(&mut extents, fragments.into_iter().flatten(), geometry);
         if Content::Extents(extents.clone()).length() == total {
             return Ok(Some(table));
         }
@@ -206,7 +216,8 @@ fn read_allocation(
         return Ok(None);
     };
     if let Content::Extents(extents) = &mut content {
-        append_fragments(extents, table.fragments.get(&(BITMAP_RECORD, true)), geometry);
+        let fragments = table.fragments.get(&(BITMAP_RECORD, true));
+        append_fragments(extents, fragments.into_iter().flatten(), geometry);
     }
     let mut bitmap = vec![0; index(geometry.cluster_count.div_ceil(8))];
     ContentReader::new(input, &content, bitmap.len() as u64).read_at(0, &mut bitmap)?;
@@ -219,15 +230,15 @@ fn read_allocation(
 }
 
 /// Appends the fragments that directly follow `extents`, stopping at a gap.
-fn append_fragments(
+fn append_fragments<'a>(
     extents: &mut Vec<Extent>,
-    fragments: Option<&Vec<Fragment>>,
+    fragments: impl Iterator<Item = &'a Fragment>,
     geometry: &Geometry,
 ) {
     let mut length: u64 = extents.iter().map(|extent| extent.length).sum();
-    let mut sorted: Vec<&Fragment> = fragments.into_iter().flatten().collect();
+    let mut sorted: Vec<&Fragment> = fragments.collect();
     sorted.sort_by_key(|fragment| fragment.first_cluster);
-    for Fragment { first_cluster, extents: following } in sorted {
+    for Fragment { first_cluster, extents: following, .. } in sorted {
         if first_cluster.checked_mul(geometry.cluster_size) == Some(length) {
             extents.extend(following);
             length += following.iter().map(|extent| extent.length).sum::<u64>();
@@ -243,7 +254,7 @@ impl Table {
             return;
         }
         if number == BITMAP_RECORD {
-            self.bitmap = record.data;
+            self.bitmap = record.data.filter(|data| !data.is_packed);
             return;
         }
         let Some(name) = record.name else { return };
@@ -259,42 +270,84 @@ impl Table {
             self.recycled.insert((name.parent, suffix.to_owned()), path);
             return;
         }
-        if let Some(format) = Format::from_name(&name.text)
-            && let Some(data) = record.data
-        {
-            let modified = record.modified;
-            let is_deleted = !in_use;
-            self.files.push(MediaFile { is_deleted, record: number, name, format, modified, data });
+        if let Some(format) = Format::from_name(&name.text) {
+            self.files.push(MediaFile {
+                is_deleted: !in_use,
+                record: number,
+                sequence: record.sequence,
+                name,
+                format,
+                modified: record.modified,
+                data: record.data,
+            });
         }
     }
 
     fn add_fragment(&mut self, record: Record, in_use: bool) {
-        if let Some(Data { first_cluster, content: Content::Extents(extents), .. }) = record.data {
-            self.fragments
-                .entry((record.base, in_use))
-                .or_default()
-                .push(Fragment { first_cluster, extents });
+        let base_sequence = record.base_sequence;
+        if let Some(Data { size, first_cluster, is_packed, content: Content::Extents(extents) }) =
+            record.data
+        {
+            self.fragments.entry((record.base, in_use)).or_default().push(Fragment {
+                base_sequence,
+                size,
+                first_cluster,
+                is_packed,
+                extents,
+            });
         }
     }
 
-    fn candidate(&self, file: MediaFile, geometry: &Geometry) -> Candidate {
-        let mut content = file.data.content;
-        if let Content::Extents(extents) = &mut content {
-            append_fragments(
-                extents,
-                self.fragments.get(&(file.record, !file.is_deleted)),
-                geometry,
-            );
+    /// The readable files, and how many others are compressed or encrypted.
+    fn candidates(&self, files: Vec<MediaFile>, geometry: &Geometry) -> (Vec<Candidate>, u64) {
+        let mut candidates = Vec::new();
+        let mut skipped = 0;
+        for mut file in files {
+            match self.take_data(&mut file, geometry) {
+                Some(data) if data.is_packed => skipped += u64::from(data.size > 0),
+                Some(data) => candidates.push(self.candidate(&file, data)),
+                None => {}
+            }
         }
+        (candidates, skipped)
+    }
+
+    /// The content of `file` up to its first missing fragment; `None` without its start.
+    fn take_data(&self, file: &mut MediaFile, geometry: &Geometry) -> Option<Data> {
+        let fragments = self.fragments_of(file);
+        let own = file.data.take().filter(|data| data.first_cluster == 0);
+        let mut data = own.or_else(|| {
+            let start = fragments.iter().find(|fragment| fragment.first_cluster == 0)?;
+            let content = Content::Extents(Vec::new());
+            Some(Data { size: start.size, first_cluster: 0, is_packed: start.is_packed, content })
+        })?;
+        if let Content::Extents(extents) = &mut data.content {
+            append_fragments(extents, fragments.into_iter(), geometry);
+        }
+        Some(data)
+    }
+
+    /// Leaves out fragments of earlier files that had the same record.
+    fn fragments_of(&self, file: &MediaFile) -> Vec<&Fragment> {
+        let is_own = |fragment: &&Fragment| {
+            // Deleting a file increments its sequence number.
+            let before_deletion = fragment.base_sequence.wrapping_add(u16::from(file.is_deleted));
+            file.sequence == fragment.base_sequence || file.sequence == before_deletion
+        };
+        let fragments = self.fragments.get(&(file.record, !file.is_deleted));
+        fragments.into_iter().flatten().filter(is_own).collect()
+    }
+
+    fn candidate(&self, file: &MediaFile, data: Data) -> Candidate {
         let path = self.path(&file.name);
         let (folder, name) = path.rsplit_once('\\').unwrap_or(("", &path));
         Candidate {
             name: name.to_owned(),
             folder: folder.to_owned(),
             format: file.format,
-            size: file.data.size,
+            size: data.size,
             modified: file.modified,
-            content,
+            content: data.content,
         }
     }
 
@@ -357,10 +410,12 @@ fn parse_record(record: &mut [u8], geometry: &Geometry) -> Option<Record> {
         return None;
     }
     restore_sector_ends(record)?;
+    let base = u64_le(record, 32)?;
     let mut parsed = Record {
         flags: u16_le(record, 22)?,
         sequence: u16_le(record, 16)?,
-        base: u64_le(record, 32)? & REFERENCE_MASK,
+        base: base & REFERENCE_MASK,
+        base_sequence: u16::try_from(base >> 48).ok()?,
         name: None,
         modified: None,
         data: None,
@@ -440,18 +495,19 @@ fn parse_name(value: &[u8]) -> Option<Name> {
 }
 
 fn parse_data(attribute: &[u8], geometry: &Geometry) -> Option<Data> {
-    if u16_le(attribute, 12)? & COMPRESSED_OR_ENCRYPTED != 0 {
-        return None;
-    }
+    let is_packed = u16_le(attribute, 12)? & COMPRESSED_OR_ENCRYPTED != 0;
     if let Some(value) = resident_value(attribute) {
         let size = value.len() as u64;
-        return Some(Data { size, first_cluster: 0, content: Content::Resident(value.to_vec()) });
+        let content = Content::Resident(value.to_vec());
+        return Some(Data { size, first_cluster: 0, is_packed, content });
     }
     let runs = attribute.get(usize::from(u16_le(attribute, 32)?)..)?;
+    let extents = if is_packed { Vec::new() } else { parse_runs(runs, geometry)? };
     Some(Data {
         size: u64_le(attribute, 48)?,
         first_cluster: u64_le(attribute, 16)?,
-        content: Content::Extents(parse_runs(runs, geometry)?),
+        is_packed,
+        content: Content::Extents(extents),
     })
 }
 
@@ -549,6 +605,74 @@ mod tests {
         let mut truncated = recycle_file(r"D:\a.jpg");
         truncated.truncate(30);
         assert_eq!(original_path(&truncated), None);
+    }
+
+    const RECORD: u64 = 50;
+
+    fn record(flags: u16, name: Option<&str>, data: Option<Data>) -> Record {
+        let name = name.map(|text| Name {
+            text: text.to_owned(),
+            parent: ROOT_RECORD,
+            parent_sequence: 5,
+        });
+        Record { flags, sequence: 4, base: 0, base_sequence: 0, name, modified: None, data }
+    }
+
+    fn data(first_cluster: u64, count: u64, is_packed: bool) -> Data {
+        let extent =
+            Extent { offset: Some((100 + first_cluster * 2) * 4096), length: count * 4096 };
+        let content = Content::Extents(vec![extent]);
+        Data { size: 5 * 4096, first_cluster, is_packed, content }
+    }
+
+    /// The table of one file whose data is all in extension records.
+    fn table_of_fragments(flags: u16, base_sequence: u16, fragments: Vec<Data>) -> Table {
+        let mut table = Table::default();
+        table.add(RECORD, record(flags, Some("a.jpg"), None));
+        for (number, data) in (RECORD + 1..).zip(fragments) {
+            let extension = record(flags, None, Some(data));
+            table.add(number, Record { base: RECORD, base_sequence, ..extension });
+        }
+        table
+    }
+
+    fn list(mut table: Table) -> (Vec<(u64, u64)>, u64) {
+        let files = std::mem::take(&mut table.files);
+        let (candidates, skipped) = table.candidates(files, &GEOMETRY);
+        let sizes = candidates.iter().map(|file| (file.size / 4096, file.content.length() / 4096));
+        (sizes.collect(), skipped)
+    }
+
+    #[test]
+    fn files_kept_whole_in_extension_records_are_listed() {
+        for (flags, base_sequence) in [(RECORD_IN_USE, 4), (0, 3), (0, 4)] {
+            let fragments = vec![data(2, 3, false), data(0, 2, false)];
+            let table = table_of_fragments(flags, base_sequence, fragments);
+            assert_eq!(list(table), (vec![(5, 5)], 0));
+        }
+    }
+
+    #[test]
+    fn missing_fragments_leave_a_short_file_or_none() {
+        let middle = vec![data(0, 1, false), data(2, 3, false)];
+        assert_eq!(list(table_of_fragments(0, 3, middle)), (vec![(5, 1)], 0));
+        let start = vec![data(2, 3, false)];
+        assert_eq!(list(table_of_fragments(0, 3, start)), (vec![], 0));
+    }
+
+    #[test]
+    fn fragments_of_an_earlier_file_are_ignored() {
+        assert_eq!(list(table_of_fragments(0, 2, vec![data(0, 5, false)])), (vec![], 0));
+        assert_eq!(list(table_of_fragments(1, 3, vec![data(0, 5, false)])), (vec![], 0));
+    }
+
+    #[test]
+    fn packed_media_is_counted_but_not_listed() {
+        let mut table = table_of_fragments(0, 3, vec![data(0, 5, true)]);
+        table.add(60, record(0, Some("b.mp4"), Some(data(0, 5, true))));
+        table.add(61, record(0, Some("notes.txt"), Some(data(0, 5, true))));
+        table.add(62, record(0, Some("c.png"), Some(data(0, 5, false))));
+        assert_eq!(list(table), (vec![(5, 5)], 2));
     }
 
     #[test]

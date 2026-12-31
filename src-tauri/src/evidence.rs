@@ -1,5 +1,6 @@
 //! A signed record of a recovery, which anyone can check against the files later.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
@@ -10,9 +11,14 @@ use recovery_core::{CopyKind, Failure, FoundFile, Report, Source, create_unique,
 use serde::{Deserialize, Serialize};
 
 use crate::case::{Case, Subject};
+use crate::location::is_on_drive;
+use crate::system;
 
 const FILE_NAME: &str = "recovery-evidence.json";
 const ALGORITHM: &str = "Ed25519";
+const KEY_NAME: &str = "signing.key";
+/// Administrators and SYSTEM, whatever the language of Windows.
+const KEY_ACCESS: [&str; 4] = ["/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F"];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,13 +124,13 @@ pub fn write(folder: &Path, case: &Case, report: &Report, key: &SigningKey) -> i
 }
 
 /// Checks the signature of the statement at `path`, then the files it lists.
-pub fn check(path: &Path, own_key: &SigningKey) -> io::Result<Check> {
+pub fn check(path: &Path, own_key: Option<&SigningKey>) -> io::Result<Check> {
     let statement = fs::read(path)?;
     let public_key = signer_of(&statement, &seal_path(path))?;
-    let own = own_key.verifying_key();
+    let own = own_key.map(SigningKey::verifying_key);
     let mut check = Check {
         signer: match public_key {
-            Some(key) if key == own => SignedBy::ThisComputer,
+            Some(key) if Some(key) == own => SignedBy::ThisComputer,
             Some(_) => SignedBy::AnotherComputer,
             None => SignedBy::Nobody,
         },
@@ -179,24 +185,52 @@ fn from_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(bytes)
 }
 
-/// The key of this computer, made on first use.
-pub fn signing_key(folder: &Path) -> io::Result<SigningKey> {
-    let path = folder.join("signing.key");
-    match fs::read(&path) {
+/// The key of this computer, if it was ever made.
+pub fn known_key(folder: &Path) -> io::Result<Option<SigningKey>> {
+    match fs::read(folder.join(KEY_NAME)) {
         Ok(bytes) => {
             let bytes =
                 bytes.try_into().map_err(|_| io::Error::other("the signing key is damaged"))?;
-            Ok(SigningKey::from_bytes(&bytes))
+            Ok(Some(SigningKey::from_bytes(&bytes)))
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            let mut bytes = [0; 32];
-            getrandom::fill(&mut bytes).map_err(io::Error::other)?;
-            fs::create_dir_all(folder)?;
-            File::create_new(path)?.write_all(&bytes)?;
-            Ok(SigningKey::from_bytes(&bytes))
-        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The key of this computer, made on first use. Nothing is written to the scanned
+/// drive: a key that would be stored there serves once and is forgotten.
+pub fn signing_key(folder: &Path, scanned: Option<char>) -> io::Result<SigningKey> {
+    if let Some(key) = known_key(folder)? {
+        return Ok(key);
+    }
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    let existing = folder.ancestors().find(|folder| folder.exists()).unwrap_or(folder);
+    if !is_on_drive(existing, scanned)? {
+        fs::create_dir_all(folder)?;
+        store_key(&folder.join(KEY_NAME), &bytes)?;
+    }
+    Ok(SigningKey::from_bytes(&bytes))
+}
+
+/// A key that cannot be protected is not kept, nor used.
+fn store_key(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create_new(path)?;
+    // Debug builds run without administrator rights: they would lose their own key.
+    let restricted = if cfg!(debug_assertions) { Ok(()) } else { restrict(path) };
+    let stored = restricted.and_then(|()| file.write_all(bytes));
+    if stored.is_err() {
+        drop(file);
+        fs::remove_file(path)?;
+    }
+    stored
+}
+
+/// Leaves the file to administrators and to Windows itself.
+fn restrict(path: &Path) -> io::Result<()> {
+    let arguments = std::iter::once(path.as_os_str()).chain(KEY_ACCESS.map(OsStr::new));
+    system::run("icacls.exe", arguments).map(drop)
 }
 
 #[cfg(test)]
@@ -228,42 +262,43 @@ mod tests {
     #[test]
     fn untouched_evidence_passes_and_names_its_signer() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let key = signing_key(folder.path())?;
+        let key = signing_key(folder.path(), None)?;
         let path = recovered(folder.path(), &key)?;
-        assert_eq!(signing_key(folder.path())?, key);
+        assert_eq!(signing_key(folder.path(), None)?, key);
 
-        let own = check(&path, &key)?;
+        let own = check(&path, Some(&key))?;
         assert_eq!((own.signer, own.intact), (SignedBy::ThisComputer, 2));
         assert!(own.changed.is_empty() && own.missing.is_empty());
-        let other = check(&path, &SigningKey::from_bytes(&[1; 32]))?;
+        let other = check(&path, Some(&SigningKey::from_bytes(&[1; 32])))?;
         assert_eq!(other.signer, SignedBy::AnotherComputer);
         assert_eq!(other.public_key, hex(key.verifying_key().as_bytes()));
+        assert_eq!(check(&path, None)?.signer, SignedBy::AnotherComputer);
         Ok(())
     }
 
     #[test]
     fn changed_and_missing_files_are_named() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let key = signing_key(folder.path())?;
+        let key = signing_key(folder.path(), None)?;
         let path = recovered(folder.path(), &key)?;
         let clip = Path::new("Photos").join("clip.mp4");
         fs::write(folder.path().join(&clip), "other")?;
-        assert_eq!(check(&path, &key)?.changed, std::slice::from_ref(&clip));
+        assert_eq!(check(&path, Some(&key))?.changed, std::slice::from_ref(&clip));
         fs::remove_file(folder.path().join(&clip))?;
-        assert_eq!(check(&path, &key)?.missing, [clip]);
+        assert_eq!(check(&path, Some(&key))?.missing, [clip]);
         Ok(())
     }
 
     #[test]
     fn an_edited_or_unsigned_statement_has_no_signer() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let key = signing_key(folder.path())?;
+        let key = signing_key(folder.path(), None)?;
         let path = recovered(folder.path(), &key)?;
         let edited = fs::read_to_string(&path)?.replace("ntfs.img", "else.img");
         fs::write(&path, edited)?;
-        assert_eq!(check(&path, &key)?.signer, SignedBy::Nobody);
+        assert_eq!(check(&path, Some(&key))?.signer, SignedBy::Nobody);
         fs::remove_file(seal_path(&path))?;
-        assert_eq!(check(&path, &key)?.signer, SignedBy::Nobody);
+        assert_eq!(check(&path, Some(&key))?.signer, SignedBy::Nobody);
         Ok(())
     }
 
@@ -273,8 +308,38 @@ mod tests {
         let path = folder.path().join(FILE_NAME);
         for target in [r"..\\secret", r"C:\\Windows\\win.ini", r"\\\\server\\share"] {
             fs::write(&path, format!(r#"{{"files":[{{"path":"{target}","sha256":""}}]}}"#))?;
-            assert!(check(&path, &SigningKey::from_bytes(&[1; 32])).is_err(), "{target}");
+            assert!(check(&path, Some(&SigningKey::from_bytes(&[1; 32]))).is_err(), "{target}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_key_is_never_stored_on_the_scanned_drive() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let scanned = folder.path().to_string_lossy().chars().next();
+        let missing = folder.path().join("app");
+        signing_key(&missing, scanned)?;
+        assert!(!missing.exists() && known_key(&missing)?.is_none());
+
+        let key = signing_key(&missing, Some('?'))?;
+        assert_eq!(signing_key(&missing, scanned)?, key);
+        Ok(())
+    }
+
+    #[test]
+    fn a_restricted_file_is_left_to_administrators_and_windows() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let (path, access) = (folder.path().join(KEY_NAME), folder.path().join("access"));
+        fs::write(&path, "key")?;
+
+        restrict(&path)?;
+
+        system::run("icacls.exe", [path.as_os_str(), OsStr::new("/save"), access.as_os_str()])?;
+        let access = String::from_utf8_lossy(&fs::read(access)?).replace('\0', "");
+        assert!(access.contains("D:P"), "{access}");
+        assert!(access.contains("(A;;FA;;;BA)") && access.contains("(A;;FA;;;SY)"), "{access}");
+        assert_eq!(access.matches("(A;").count(), 2, "{access}");
+        assert!(restrict(&folder.path().join("missing")).is_err());
         Ok(())
     }
 }

@@ -59,6 +59,7 @@ pub struct ScanResult {
     #[serde(flatten)]
     pub figures: Figures,
     pub gaps: Vec<Gap>,
+    pub skipped: u64,
     pub files: Vec<FileView>,
 }
 
@@ -68,6 +69,8 @@ pub struct ImageView {
     pub path: PathBuf,
     pub sha256: String,
     pub unreadable_bytes: u64,
+    /// Where the drive stopped answering: the image has nothing from there on.
+    pub missing_from: Option<u64>,
 }
 
 #[derive(Serialize)]

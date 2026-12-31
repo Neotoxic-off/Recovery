@@ -1,5 +1,6 @@
 //! Deleted files from exFAT directories: deletion only clears a flag in each entry.
 
+use std::collections::{HashSet, VecDeque};
 use std::io;
 
 use crate::allocation::Allocation;
@@ -7,6 +8,7 @@ use crate::bytes::{array_at, dos_time_ms, index, u16_le, u32_le, u64_le, utf16_l
 use crate::cluster_heap::ClusterHeap;
 use crate::content::{Content, ContentReader, Extent};
 use crate::formats::Format;
+use crate::ntfs::MAX_DEPTH;
 use crate::scan::{Candidate, Progress, Volume};
 use crate::source::ReadAt;
 
@@ -33,7 +35,7 @@ struct Entry {
 }
 
 struct Directory {
-    extents: Vec<Extent>,
+    entry: Entry,
     path: String,
     deleted: bool,
 }
@@ -45,29 +47,44 @@ pub fn read(input: &dyn ReadAt, progress: Progress) -> io::Result<Option<Volume>
     let Some((heap, root)) = read_heap(input, &boot)? else {
         return Ok(None);
     };
-    let root_extents = heap.chain(root, MAX_DIRECTORY_LENGTH);
-    let root_bytes = read_extents(input, &root_extents)?;
+    let root = Entry {
+        name: String::new(),
+        deleted: false,
+        is_directory: true,
+        is_contiguous: false,
+        first_cluster: root,
+        length: MAX_DIRECTORY_LENGTH,
+        modified: None,
+    };
+    let root_bytes = read_extents(input, &root.extents(&heap, false))?;
     let Some(allocation) = read_allocation(input, &heap, &root_bytes)? else {
         return Ok(None);
     };
 
     let (mut candidates, mut live) = (Vec::new(), Vec::new());
+    // Live folders come first: a renamed folder is also listed, deleted, under its old name.
     let mut pending =
-        vec![Directory { extents: root_extents, path: String::new(), deleted: false }];
+        VecDeque::from([Directory { entry: root, path: String::new(), deleted: false }]);
+    let mut clusters = HashSet::new();
     let mut visited = 0;
-    while let Some(directory) = pending.pop() {
+    while let Some(directory) = pending.pop_back() {
         visited += 1;
         progress(visited, visited + pending.len() as u64)?;
-        let bytes = read_extents(input, &directory.extents)?;
+        if !clusters.insert(directory.entry.first_cluster) {
+            continue;
+        }
+        let bytes = read_extents(input, &directory.entry.extents(&heap, directory.deleted))?;
         for entry in parse_entries(&bytes) {
             let deleted = directory.deleted || entry.deleted;
-            let extents = entry.extents(&heap, deleted);
             if entry.is_directory {
-                if index(visited) + pending.len() < MAX_DIRECTORIES {
-                    let path = join(&directory.path, &entry.name);
-                    pending.push(Directory { extents, path, deleted });
+                let path = join(&directory.path, &entry.name);
+                let has_room = index(visited) + pending.len() < MAX_DIRECTORIES;
+                if has_room && !is_too_deep(&path) {
+                    let next = Directory { entry, path, deleted };
+                    if deleted { pending.push_front(next) } else { pending.push_back(next) }
                 }
             } else if let Some(format) = Format::from_name(&entry.name) {
+                let extents = entry.extents(&heap, deleted);
                 let files = if deleted { &mut candidates } else { &mut live };
                 files.push(Candidate {
                     name: entry.name,
@@ -80,11 +97,16 @@ pub fn read(input: &dyn ReadAt, progress: Progress) -> io::Result<Option<Volume>
             }
         }
     }
-    Ok(Some(Volume { allocation, candidates, live }))
+    Ok(Some(Volume { allocation, candidates, live, skipped: 0 }))
 }
 
 pub fn join(folder: &str, name: &str) -> String {
     if folder.is_empty() { name.to_owned() } else { format!("{folder}\\{name}") }
+}
+
+/// Whether the files of the folder `path` would have more parts than `MAX_DEPTH`.
+pub fn is_too_deep(path: &str) -> bool {
+    path.split('\\').count() >= MAX_DEPTH
 }
 
 fn read_heap(input: &dyn ReadAt, boot: &[u8]) -> io::Result<Option<(ClusterHeap, u32)>> {
@@ -213,6 +235,12 @@ mod tests {
         assert_eq!(utc_offset_ms(0), 0);
         assert_eq!(utc_offset_ms(0x80 | 4), 3_600_000);
         assert_eq!(utc_offset_ms(0x80 | 0x7C), -3_600_000);
+    }
+
+    #[test]
+    fn depth_counts_the_file_as_well() {
+        assert!(!is_too_deep(&vec!["a"; MAX_DEPTH - 1].join("\\")));
+        assert!(is_too_deep(&vec!["a"; MAX_DEPTH].join("\\")));
     }
 
     #[test]

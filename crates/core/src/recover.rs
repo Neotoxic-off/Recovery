@@ -9,14 +9,14 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::bytes::index;
-use crate::content::ContentReader;
+use crate::content::{Content, ContentReader};
 use crate::formats::{Family, Format, HEAD_LENGTH, Kind, Metadata, Verdict, preview, repair};
 use crate::scan::{Condition, FoundFile};
-use crate::source::{ReadAt, Source};
+use crate::source::{ReadAt, Source, is_device_lost};
 
 const COPY_LENGTH: u64 = 1024 * 1024;
 const MAX_NAME_LENGTH: usize = 200;
-const RESERVED_NAMES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+const RESERVED_NAMES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
 const REPORT_NAME: &str = "recovery-report.csv";
 
 /// How a recovered file relates to what is on the source.
@@ -52,7 +52,8 @@ pub struct Failure {
 pub struct Report {
     pub recovered: Vec<RecoveredFile>,
     pub failures: Vec<Failure>,
-    /// Why the remaining files were not tried: cancellation or a full disk.
+    /// Why the remaining files were not tried: cancellation, a full
+    /// disk, or a lost source or destination.
     pub interruption: Option<io::Error>,
 }
 
@@ -82,7 +83,8 @@ pub fn recover(
                     }),
                 }
             }
-            Err(error) if stops_everything(&error) => {
+            // Without its folder, no destination: every other file would fail as well.
+            Err(error) if stops_everything(&error) || !destination.is_dir() => {
                 report.interruption = Some(error);
                 break;
             }
@@ -106,7 +108,21 @@ pub fn save_report(destination: &Path, text: &str) -> io::Result<PathBuf> {
 }
 
 fn stops_everything(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::StorageFull)
+    matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::StorageFull) || is_device_lost(error)
+}
+
+/// The error to report after a failed copy, whose file is removed.
+fn discard(path: &Path, cause: io::Error) -> io::Error {
+    match fs::remove_file(path) {
+        // A lost destination fails here too, which must not hide why the copy failed.
+        Err(removal) if !stops_everything(&cause) => removal,
+        _ => cause,
+    }
+}
+
+/// Places the disk could not read among the bytes `wanted` of `content`.
+fn unreadable_places(input: &dyn ReadAt, content: &Content, wanted: Range<u64>) -> Vec<Range<u64>> {
+    content.places_of(wanted).iter().flat_map(|place| input.unreadable_in(place)).collect()
 }
 
 fn recover_file(
@@ -120,17 +136,13 @@ fn recover_file(
     drop(output);
     match copied {
         Ok(sha256) => {
-            let places = file.content.places(file.size);
-            let unreadable = places.iter().flat_map(|place| input.unreadable_in(place)).collect();
+            let unreadable = unreadable_places(input, &file.content, 0..file.size);
             let mut file = file.clone();
             // The copy is read, not the source: a failing disk is spared.
             file.set_verdict(verify(&Source::open_image(&path)?, &file)?);
             Ok(RecoveredFile { copy: CopyKind::Original, file, path, sha256, unreadable })
         }
-        Err(error) => {
-            fs::remove_file(&path)?;
-            Err(error)
-        }
+        Err(error) => Err(discard(&path, error)),
     }
 }
 
@@ -157,7 +169,11 @@ fn extract_preview(
     let name = format!("{} (preview).jpg", stem(&file.name));
     let (mut output, path) = create_copy(destination, file, &name)?;
     output.write_all(&bytes)?;
-    derived(CopyKind::Preview, file, path).map(Some)
+    let preview = derived(CopyKind::Preview, file, path)?;
+    Ok(Some(RecoveredFile {
+        unreadable: unreadable_places(input, &file.content, place),
+        ..preview
+    }))
 }
 
 /// Rebuilds the video `file`, whose recording was cut, on the model of
@@ -181,7 +197,10 @@ pub fn repair_video(
     let rebuilt = repair::rebuild(&broken, reference, &mut output, progress);
     drop(output);
     match rebuilt {
-        Ok(()) => derived(CopyKind::Rebuilt, file, path),
+        Ok(()) => {
+            let unreadable = unreadable_places(input, &file.content, 0..file.size);
+            Ok(RecoveredFile { unreadable, ..derived(CopyKind::Rebuilt, file, path)? })
+        }
         Err(error) => {
             fs::remove_file(&path)?;
             Err(error)
@@ -320,12 +339,21 @@ fn safe_name(name: &str) -> String {
     let excess = trimmed.chars().count().saturating_sub(MAX_NAME_LENGTH);
     // Cutting the start keeps the extension.
     let shortened: String = trimmed.chars().skip(excess).collect();
-    let stem = shortened.split('.').next().unwrap_or_default().to_ascii_uppercase();
-    let is_port = stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT"));
-    if stem.is_empty() || is_port || RESERVED_NAMES.contains(&stem.as_str()) {
+    // Windows ignores the spaces before the extension.
+    let stem = shortened.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    if stem.is_empty() || is_port(&stem) || RESERVED_NAMES.contains(&stem.as_str()) {
         return format!("_{shortened}");
     }
     shortened
+}
+
+/// Windows also takes the superscript digits it knows for port numbers.
+fn is_port(stem: &str) -> bool {
+    let number = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    number.is_some_and(|number| {
+        let mut letters = number.chars();
+        matches!(letters.next(), Some('0'..='9' | '¹' | '²' | '³')) && letters.next().is_none()
+    })
 }
 
 #[cfg(test)]
@@ -341,6 +369,14 @@ mod tests {
             ("a:b?.jpg", "a_b_.jpg"),
             ("nul.jpg", "_nul.jpg"),
             ("COM1", "_COM1"),
+            ("com².jpg", "_com².jpg"),
+            ("LPT¹", "_LPT¹"),
+            ("COM³ .jpg", "_COM³ .jpg"),
+            ("COMB.jpg", "COMB.jpg"),
+            ("COM12.jpg", "COM12.jpg"),
+            ("conin$", "_conin$"),
+            ("CONOUT$.jpg", "_CONOUT$.jpg"),
+            ("CON .jpg", "_CON .jpg"),
             ("trailing. ", "trailing"),
             ("", "_"),
         ];

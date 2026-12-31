@@ -23,14 +23,21 @@ impl ClusterHeap {
         u32_le(&self.table, index(u64::from(cluster) * 4)).unwrap_or(0) & self.entry_mask
     }
 
-    /// Follows the table from `first`. The length limit also breaks cycles.
+    /// Follows the table from `first`, up to a cluster already met.
     pub fn chain(&self, first: u32, max_length: u64) -> Vec<Extent> {
         let mut extents: Vec<Extent> = Vec::new();
         let mut cluster = first;
         let mut length = 0;
+        let mut visited = vec![0_u8; index(u64::from(self.count).div_ceil(8))];
         while length < max_length
             && let Some(offset) = self.offset(cluster)
         {
+            let position = cluster - 2;
+            let (byte, bit) = (&mut visited[index(u64::from(position / 8))], 1 << (position % 8));
+            if *byte & bit != 0 {
+                break;
+            }
+            *byte |= bit;
             match extents.last_mut() {
                 Some(last) if last.offset.map(|start| start + last.length) == Some(offset) => {
                     last.length += self.cluster_size;
@@ -78,10 +85,12 @@ mod tests {
     }
 
     #[test]
-    fn chain_with_a_cycle_stops_at_the_limit() {
-        let total: u64 =
-            heap(&[0, 0, 3, 2]).chain(2, 1000).iter().map(|extent| extent.length).sum();
-        assert_eq!(total, 1000);
+    fn chain_with_a_cycle_holds_each_cluster_once() {
+        let expected = [
+            Extent { offset: Some(1000), length: 200 },
+            Extent { offset: Some(1400), length: 100 },
+        ];
+        assert_eq!(heap(&[0, 0, 3, 6, 0, 0, 3]).chain(2, u64::MAX), expected);
     }
 
     #[test]

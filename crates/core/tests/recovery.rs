@@ -10,8 +10,8 @@ use std::time::UNIX_EPOCH;
 
 use recovery_core::{
     Cancellable, Condition, Content, ContentReader, CopyKind, Depth, Extent, FoundFile, Origin,
-    ReadAt, ScanEvent, Source, Verdict, compare, create_image, diagnose, digest, recover,
-    repair_video, resume, save_report, scan, verify,
+    ReadAt, ScanEvent, ScanSummary, Source, Verdict, compare, create_image, diagnose, digest,
+    recover, repair_video, resume, save_report, scan, verify,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -403,7 +403,8 @@ fn disk_images_are_identical_and_logged() -> TestResult {
     assert_eq!((digest(&source)?, digest(&copy)?), (image.sha256.clone(), image.sha256.clone()));
     assert_eq!(last, source.size());
     let log = fs::read_to_string(folder.path().join("card.img.txt"))?;
-    assert!(log.contains(&image.sha256));
+    assert!(log.contains(&image.sha256) && !log.contains("INCOMPLETE"));
+    assert_eq!(image.missing_from, None);
     Ok(())
 }
 
@@ -415,6 +416,68 @@ fn a_cancelled_image_leaves_nothing_behind() -> TestResult {
     let result = create_image(&input, folder.path(), "card", &mut |_| {});
     assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::Interrupted));
     assert_eq!(fs::read_dir(folder.path())?.count(), 0);
+    Ok(())
+}
+
+/// A disk disconnected once its first bytes were read.
+struct LostDisk<'a> {
+    disk: &'a Source,
+    readable: u64,
+}
+
+impl ReadAt for LostDisk<'_> {
+    fn size(&self) -> u64 {
+        self.disk.size()
+    }
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+        if offset + buffer.len() as u64 > self.readable {
+            const DEVICE_NOT_CONNECTED: i32 = 1167;
+            return Err(std::io::Error::from_raw_os_error(DEVICE_NOT_CONNECTED));
+        }
+        self.disk.read_at(offset, buffer)
+    }
+}
+
+#[test]
+fn an_image_cut_by_a_lost_disk_is_kept_and_says_so() -> TestResult {
+    const COPIED: u64 = 4 << 20;
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("disk");
+    fs::write(&path, vec![7; 10 << 20])?;
+    let disk = Source::open_image(&path)?;
+
+    let input = LostDisk { disk: &disk, readable: 6 << 20 };
+    let image = create_image(&input, folder.path(), "card", &mut |_| {})?;
+
+    assert_eq!(image.missing_from, Some(COPIED));
+    let copy = Source::open_image(&image.path)?;
+    assert_eq!((copy.size(), digest(&copy)?), (COPIED, image.sha256));
+    let log = fs::read_to_string(folder.path().join("card.img.txt"))?;
+    assert!(log.contains("INCOMPLETE") && log.contains("from byte 4194304 on"), "{log}");
+    assert!(log.contains(env!("CARGO_PKG_VERSION")), "{log}");
+
+    let unreadable = LostDisk { disk: &disk, readable: 0 };
+    assert!(create_image(&unreadable, folder.path(), "none", &mut |_| {}).is_err());
+    assert!(!folder.path().join("none.img").exists());
+    Ok(())
+}
+
+#[test]
+fn a_lost_source_or_destination_stops_the_recovery() -> TestResult {
+    let source = Source::open_image(&fixture("ntfs.img"))?;
+    let files = scan_image(&source)?;
+    let folder = tempfile::tempdir()?;
+    let lost = LostDisk { disk: &source, readable: 0 };
+    let report = recover(&lost, &files, folder.path(), &mut |_| {});
+    assert_eq!(report.interruption.and_then(|error| error.raw_os_error()), Some(1167));
+    assert_eq!((report.recovered.len(), report.failures.len()), (0, 0));
+
+    // A file in the place of a folder: nothing can be written there.
+    let file = tempfile::NamedTempFile::new()?;
+    let report = recover(&source, &files, &file.path().join("folder"), &mut |_| {});
+    assert!(report.interruption.is_some());
+    assert_eq!((report.recovered.len(), report.failures.len()), (0, 0));
     Ok(())
 }
 
@@ -491,6 +554,58 @@ fn a_damaged_photo_comes_with_its_own_preview() -> TestResult {
     Ok(())
 }
 
+/// A readable disk that reports one place as filled with zeros.
+struct HoledDisk<'a> {
+    disk: &'a Source,
+    hole: Range<u64>,
+}
+
+impl ReadAt for HoledDisk<'_> {
+    fn size(&self) -> u64 {
+        self.disk.size()
+    }
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+        self.disk.read_at(offset, buffer)
+    }
+
+    fn unreadable_in(&self, range: &Range<u64>) -> Vec<Range<u64>> {
+        let hole = self.hole.start.max(range.start)..self.hole.end.min(range.end);
+        std::iter::once(hole).filter(|hole| !hole.is_empty()).collect()
+    }
+}
+
+#[test]
+fn previews_and_rebuilt_videos_tell_what_could_not_be_read() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let photo = photo_with_thumbnail()?;
+    let picture = fs::read(fixture("thumbnail.jpg"))?;
+    let start =
+        photo.windows(picture.len()).position(|part| part == picture).ok_or("no preview")?;
+    let start = u64::try_from(start)?;
+    let disk = folder.path().join("photo.img");
+    fs::write(&disk, &photo[..photo.len() / 2])?;
+    let source = Source::open_image(&disk)?;
+    let files = scan_image(&source)?;
+    for unread in [0, 5] {
+        let input = HoledDisk { disk: &source, hole: 0..start + unread };
+        let report = recover(&input, &files, folder.path(), &mut |_| {});
+        let places = &report.recovered[1].unreadable;
+        assert!(places.iter().all(|place| *place == (start..start + unread)), "{places:?}");
+        assert_eq!(places.len(), usize::from(unread > 0));
+    }
+
+    let disk = folder.path().join("video.img");
+    fs::write(&disk, cut_recording()?)?;
+    let source = Source::open_image(&disk)?;
+    let files = scan_image(&source)?;
+    let input = HoledDisk { disk: &source, hole: 600..700 };
+    let reference = Source::open_image(&fixture("reference.mp4"))?;
+    let rebuilt = repair_video(&input, &files[0], &reference, folder.path(), &mut |_| {})?;
+    assert_eq!(rebuilt.unreadable, std::iter::once(600..700).collect::<Vec<_>>());
+    Ok(())
+}
+
 #[test]
 fn thumbnail_caches_list_their_pictures() -> TestResult {
     let picture = fs::read(fixture("thumbnail.jpg"))?;
@@ -556,6 +671,107 @@ fn a_snapshot_lists_what_was_deleted_since() -> TestResult {
     assert!(files.iter().all(|file| file.origin == Origin::Snapshot));
     assert_eq!(content(&snapshot, &files[0])?, fs::read(fixture("media/g.mp4"))?);
     assert_eq!(missing(&snapshot)?.len(), 0);
+
+    // Still at the same path, with another date.
+    let mut image = ntfs_before_deletion()?;
+    let name: Vec<u8> = "clip.mp4".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let record = (0..image.len() - 1024)
+        .step_by(512)
+        .find(|start| {
+            image[*start..].starts_with(b"FILE")
+                && image[*start..start + 1024].windows(name.len()).any(|part| part == name)
+        })
+        .ok_or("clip.mp4 has no record")?;
+    let standard_information = record + usize::from(image[record + 20]);
+    let value = standard_information + usize::from(image[standard_information + 20]);
+    image[value + 12] ^= 1;
+    let changed = tempfile::NamedTempFile::new()?;
+    fs::write(changed.path(), image)?;
+    let files = missing(&Source::open_image(changed.path())?)?;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "clip.mp4");
+    Ok(())
+}
+
+/// Bytes to write at a position.
+type Patch<'a> = (usize, &'a [u8]);
+
+/// The fixture `name` with some bytes replaced, on a disk of its own.
+fn patched(
+    name: &str,
+    patches: &[Patch],
+) -> Result<(tempfile::NamedTempFile, Source), Box<dyn Error>> {
+    let mut image = fs::read(fixture(name))?;
+    for (position, bytes) in patches {
+        image[*position..position + bytes.len()].copy_from_slice(bytes);
+    }
+    let file = tempfile::NamedTempFile::new()?;
+    fs::write(file.path(), image)?;
+    let source = Source::open_image(file.path())?;
+    Ok((file, source))
+}
+
+#[test]
+fn folders_containing_themselves_are_read_once() -> TestResult {
+    // Gives a folder inside `Photos` the position of `Photos`: cluster 6 on exFAT, 3 on
+    // FAT32, where the folder must also be marked as live again.
+    let cases: [(&str, &[Patch]); 2] = [
+        ("exfat.img", &[(2_113_536 + 32 + 20, &[6])]),
+        ("fat32.img", &[(49_760, b"V"), (49_760 + 26, &[3])]),
+    ];
+    for (name, patches) in cases {
+        let (_file, source) = patched(name, patches)?;
+        let files = scan_with(&source, Depth::Quick)?;
+        let paths: Vec<_> = files.iter().map(|file| (&*file.folder, &*file.name)).collect();
+        assert_eq!(paths, [("Photos", "clip.mp4")], "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn cyclic_chains_of_any_declared_length_end_with_the_volume() -> TestResult {
+    const ENDLESS: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F];
+    let cases: [(&str, &[Patch]); 2] = [
+        // `clip.mp4`: a chain it must follow, of one cluster leading to itself.
+        (
+            "exfat.img",
+            &[
+                (2_113_632 + 32 + 1, &[1]),
+                (2_113_632 + 32 + 24, &ENDLESS),
+                (1_048_576 + 28 * 4, &[28, 0, 0, 0]),
+            ],
+        ),
+        // `Photos`: the same for the folder itself.
+        ("fat32.img", &[(16_384 + 3 * 4, &[3, 0, 0, 0])]),
+    ];
+    for (name, patches) in cases {
+        let (_file, source) = patched(name, patches)?;
+        let files = scan_with(&source, Depth::Quick)?;
+        let clip = files.iter().find(|file| file.name == "clip.mp4").ok_or("clip.mp4 is gone")?;
+        assert!(clip.content.length() <= source.size(), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn encrypted_media_is_counted() -> TestResult {
+    let source = Source::open_image(&fixture("ntfs.img"))?;
+    assert_eq!(scan(&source, Depth::Quick, &mut |_| {})?, ScanSummary { skipped: 0 });
+
+    let image = fs::read(fixture("ntfs.img"))?;
+    let name: Vec<u8> = "clip.mp4".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let name = image.windows(name.len()).position(|part| part == name).ok_or("no clip.mp4")?;
+    let data =
+        name + image[name..].windows(4).position(|kind| kind == [0x80, 0, 0, 0]).ok_or("?")?;
+    let (_file, source) = patched("ntfs.img", &[(data + 13, &[0x40])])?;
+    let mut names = Vec::new();
+    let summary = scan(&source, Depth::Quick, &mut |event| {
+        if let ScanEvent::Found(file) = event {
+            names.push(file.name);
+        }
+    })?;
+    assert_eq!(summary, ScanSummary { skipped: 1 });
+    assert_eq!(names, ["plage au coucher du soleil.jpg"]);
     Ok(())
 }
 

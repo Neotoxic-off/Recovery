@@ -102,8 +102,10 @@ pub fn measure(window: &mut Window) -> io::Result<Option<Measured>> {
     let mut visited = Vec::new();
     let mut end = 0;
     let mut has_image = false;
-    while let Some(directory) = directories.pop() {
-        if directory < 8 || visited.contains(&directory) || visited.len() == MAX_DIRECTORIES {
+    while visited.len() < MAX_DIRECTORIES
+        && let Some(directory) = directories.pop()
+    {
+        if directory < 8 || visited.contains(&directory) {
             continue;
         }
         visited.push(directory);
@@ -114,7 +116,9 @@ pub fn measure(window: &mut Window) -> io::Result<Option<Measured>> {
         for entry in &entries {
             end = end.max(entry.values_at + entry.length);
             if DIRECTORY_TAGS.contains(&entry.tag) {
-                directories.extend(reader.values(entry)?);
+                if directories.len() < MAX_DIRECTORIES {
+                    directories.extend(reader.values(entry)?);
+                }
             } else if entry.tag == DNG_VERSION {
                 extension = "dng";
             } else if entry.tag == MAKE && extension == "tif" {
@@ -151,5 +155,27 @@ fn extension_for_maker(maker: Option<[u8; 4]>) -> &'static str {
         Some(b"SONY") => "arw",
         Some(b"PENT") => "pef",
         _ => "tif",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::Source;
+
+    #[test]
+    fn directories_listing_countless_others_end_quickly() -> io::Result<()> {
+        // Each of the 1000 entries lists 65536 further directories.
+        let entry =
+            [&330_u16.to_le_bytes()[..], &[4, 0], &65_536_u32.to_le_bytes(), &[10, 0, 0, 0]];
+        let mut bytes = b"II*\0\x08\0\0\0".to_vec();
+        bytes.extend(MAX_ENTRIES.to_le_bytes());
+        bytes.extend(entry.concat().repeat(usize::from(MAX_ENTRIES)));
+        bytes.resize(300_000, 0);
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(file.path(), bytes)?;
+        let source = Source::open_image(file.path())?;
+        assert_eq!(measure(&mut Window::new(&source))?, None);
+        Ok(())
     }
 }

@@ -13,6 +13,8 @@ pub enum ErrorCode {
     /// A saved scan no longer matches its drive.
     Changed,
     SameDrive,
+    /// A saved scan names an image on a network it was not opened from.
+    RemoteImage,
     Other,
 }
 

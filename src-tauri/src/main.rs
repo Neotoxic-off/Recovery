@@ -6,10 +6,12 @@ mod disk_map;
 mod drives;
 mod error;
 mod evidence;
+mod location;
 mod preview;
 mod scanning;
 mod session;
 mod stats;
+mod system;
 mod views;
 
 use session::Workspace;
@@ -33,6 +35,7 @@ fn main() -> tauri::Result<()> {
             commands::save_case,
             commands::open_case,
             commands::last_case,
+            commands::forget_last_case,
             commands::check_evidence,
             commands::cancel,
             commands::recover_files,
